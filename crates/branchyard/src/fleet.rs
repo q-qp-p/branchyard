@@ -854,7 +854,10 @@ pub(crate) fn observe(
     let mut score = previous.as_ref().and_then(|p| p.score);
     if let Some((judge_score, picked)) = judged {
         score = Some(judge_score);
-        if picked && outcome == BranchOutcome::Ready {
+        // An attempt a limit stopped is picked only on a passed check: its
+        // harness did the work, and the router should learn that.
+        let stopped = matches!(record.info.status, BranchStatus::BudgetExceeded { .. });
+        if picked && (outcome == BranchOutcome::Ready || stopped) {
             outcome = BranchOutcome::JudgedBest;
         }
     }
@@ -1570,6 +1573,7 @@ fn budget_for(task: &Budget, entry: &Budget) -> Budget {
         stall_action,
         hold_cap: task.hold_cap.or(entry.hold_cap),
         follow_up_grace: None,
+        wrap_up_notice: task.wrap_up_notice,
     }
 }
 

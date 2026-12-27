@@ -22,6 +22,8 @@
 //!   whether this process opened the session with `session/resume` or
 //!   `session/load`.
 //! - `HANG`: replies nothing until `session/cancel`, then ends `cancelled`.
+//! - `WRITE_THEN_HANG`: does the prompt's `WRITE`s, then hangs as `HANG`
+//!   does: work a limit cuts off.
 //! - `ORPHAN`: like `HANG`, and also appends a line to `orphan.log` in its
 //!   working directory, starts `sleep 60` in its process group, replies
 //!   `orphan <own pid> <sleep pid>`, and from then on outlives its closed
@@ -560,7 +562,11 @@ fn prompt(
         eprintln!("fake-acp-agent: exiting mid-turn as asked");
         std::process::exit(3);
     }
-    if directive(text, "HANG").is_some() {
+    let works_first = directive(text, "WRITE_THEN_HANG").is_some();
+    if works_first {
+        write_files(session, text);
+    }
+    if works_first || directive(text, "HANG").is_some() {
         return Some(Active {
             id,
             permission: None,
@@ -1040,6 +1046,7 @@ mod tests {
             "GARBAGE",
             "EXIT",
             "HANG",
+            "WRITE_THEN_HANG",
             "PERMISSION",
             "PERMISSION_BY_ID",
             "BACKGROUND",

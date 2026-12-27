@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tell the agent when its `--max-minutes` limit is near, so it can finish what it has instead of being cut off mid-edit. The notice comes a fifth of the limit before the end, at most 10 minutes, for limits of 5 minutes or more, on harnesses that take input during a turn.
+- `by judge` can pick an attempt that was stopped at a limit when its check passed on its candidate. It used to score 0 whatever its check said. It ranks on the check alone, so an unfinished patch gains nothing by being small. The router now credits its harness for the pick instead of recording a failure.
+
+Hermetic: the fake ACP agent on local worktrees. Not done: a run with a real harness, so whether models use the notice well is not measured.
+
 ## 0.10.0 - 2026-12-18
 
 - Keep each Anvil connector’s CLI and SDK defaults tied to its own ID, even when two connectors serve identical bundles.
