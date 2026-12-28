@@ -69,7 +69,7 @@ staged ──promote──▶ begun ──answer──▶ confirmed ──▶ un
 
 ## Conformance scenarios
 
-Each is a scenario either implementation can run against its own store; the Branchyard test that runs it is named.
+Each is a scenario either implementation can run against its own store; the Branchyard test that runs it is named. For some of the rules above, `tools/rules.toml` holds the line of Branchyard that keeps the rule and a nightly job undoes it, to see that its test fails ([undoing a rule](ci-gates.md#undoing-a-rule)).
 
 | Scenario | Rules | Branchyard test |
 |---|---|---|

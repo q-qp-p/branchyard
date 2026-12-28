@@ -655,6 +655,21 @@ class Workflow(unittest.TestCase):
         self.assertIn("--skip create_bridge_template", NIGHTLY)
         self.assertNotIn("--features microsandbox", NIGHTLY)
 
+    def test_every_nightly_job_has_a_timeout(self):
+        for name, lines in jobs_of(NIGHTLY).items():
+            self.assertIn("timeout-minutes:", "\n".join(lines), name)
+
+    def test_the_nightly_shards_undo_every_rule_outside_the_checkout(self):
+        text = "\n".join(jobs_of(NIGHTLY)["rules"])
+        shards = re.search(r"shard: \[([\d, ]+)\]", text)
+        assert shards is not None, text
+        numbers = [int(n) for n in shards.group(1).split(",")]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        self.assertIn(f"name: rules ${{{{ matrix.shard }}}}/{len(numbers)}", text)
+        self.assertIn(f'--shard "${{{{ matrix.shard }}}}/{len(numbers)}"', text)
+        self.assertIn('--target-dir "$RUNNER_TEMP/rules-target"', text)
+        self.assertRegex(text, r"python3 tools/install_ci_tool.py cargo-nextest\n")
+
 
 def job_text(name):
     """The text of one job in check.yml."""
@@ -678,8 +693,13 @@ def workspace_members():
 
 def controls_jobs():
     """{job name: its lines} for the jobs of check.yml, in file order."""
+    return jobs_of(WORKFLOW)
+
+
+def jobs_of(workflow):
+    """{job name: its lines} for the jobs of a workflow's text, in file order."""
     jobs, current = {}, None
-    lines = WORKFLOW.splitlines()
+    lines = workflow.splitlines()
     for line in lines[lines.index("jobs:") + 1 :]:
         match = re.match(r"^  (\w[\w-]*):\s*$", line)
         if match:
