@@ -300,7 +300,7 @@ impl Yard {
             &step,
             &serde_json::to_value(&result).map_err(|error| Error::State(error.to_string()))?,
         )?;
-        lease.finish(None, None)?;
+        lease.release()?;
         Ok(result)
     }
 }

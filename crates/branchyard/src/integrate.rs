@@ -28,12 +28,11 @@ use serde_json::json;
 
 use crate::ops::{self, CHECK_TIMEOUT};
 use crate::record::Recorder;
-use crate::state::{Begun, Lease, Record};
+use crate::state::{Begun, Ending, Lease, Record};
 use crate::{
     git, names, Activity, BranchStatus, CheckReport, CheckVerdict, Error, FailedCheck,
-    IntegrationCheck, Merged, MergedAll, RecordedEvent, Yard,
+    IntegrationCheck, Merged, MergedAll, Yard,
 };
-use branchyard_support::time::now_ms;
 
 /// Integrate `names`' candidates into `target`, all or none; see the
 /// module documentation. A branch already recorded as merged into
@@ -245,13 +244,9 @@ pub(crate) fn merge_many(yard: &Yard, names: &[String], target: &str) -> Result<
             for activity in crate::snapshots::discard_kept(yard, &record, "the branch was merged") {
                 recorder.record(activity)?;
             }
-            let event = RecordedEvent {
-                at_ms: now_ms(),
-                activity: Activity::Status(record.info.status.clone()),
-            };
-            lease.finish(Some(&record), Some(&event))?;
+            lease.finish(&Ending::settled(&record))?;
         } else {
-            lease.finish(None, None)?;
+            lease.release()?;
         }
         branches.push(merged);
     }
@@ -696,18 +691,18 @@ fn mark_contained(yard: &Yard, name: &str, target: &str) -> Result<bool, Error> 
         Err(error) => return Err(error),
     };
     let Some(candidate) = record.info.candidate.clone() else {
-        lease.finish(None, None)?;
+        lease.release()?;
         return Ok(false);
     };
     if !matches!(
         record.info.status,
         BranchStatus::Ready | BranchStatus::Interrupted
     ) {
-        lease.finish(None, None)?;
+        lease.release()?;
         return Ok(false);
     }
     let Some(via) = brought_in_by(yard, &candidate.commit, target)? else {
-        lease.finish(None, None)?;
+        lease.release()?;
         return Ok(false);
     };
     let store = yard.store();
@@ -720,10 +715,6 @@ fn mark_contained(yard: &Yard, name: &str, target: &str) -> Result<bool, Error> 
         target: target.to_owned(),
         commit: via,
     };
-    let event = RecordedEvent {
-        at_ms: now_ms(),
-        activity: Activity::Status(record.info.status.clone()),
-    };
-    lease.finish(Some(&record), Some(&event))?;
+    lease.finish(&Ending::settled(&record))?;
     Ok(true)
 }

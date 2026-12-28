@@ -232,6 +232,66 @@ fn a_killed_engine_is_recovered_its_harness_killed_and_nothing_resubmitted() {
     common::assert_no_drift(&yard);
 }
 
+/// Its marker is how recovery finds a harness on Linux, and nowhere else: on
+/// macOS the process group recorded when it started is all there is.
+#[test]
+fn a_harness_whose_marker_cannot_be_read_is_killed_by_its_recorded_group() {
+    let f = Fixture::new();
+    let agent = f.dir.join("unmarked");
+    let script = format!(
+        "#!/bin/sh\nexec env -u BRANCHYARD_SPAWN '{}' \"$@\"\n",
+        fake_agent().display()
+    );
+    fs::write(&agent, script).unwrap();
+    fs::set_permissions(
+        &agent,
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .unwrap();
+    let mut child = start_child(&f, "ORPHAN", &[("BY_CHILD_AGENT", agent.to_str().unwrap())]);
+    let mut sleeper = 0;
+    wait::until("the harness to report its processes", || {
+        let said = text(&events(&f.yard, "crashy"));
+        sleeper = said
+            .strip_prefix("orphan ")
+            .and_then(|rest| rest.split_whitespace().nth(1)?.parse().ok())
+            .unwrap_or_default();
+        sleeper != 0
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(running(sleeper), "its group outlived its engine");
+
+    let yard = Yard::open(&f.root).unwrap();
+    let found = recovered(&events(&yard, "crashy"));
+    assert!(found[0].1.contains(&sleeper), "{found:?}");
+    wait::until("the harness's process group to die", || !running(sleeper));
+}
+
+/// A turn past its `max_duration` when its engine was found gone was over
+/// anyway; the reason says so, since a retry would start that clock again.
+#[test]
+fn recovery_says_when_the_turns_deadline_had_passed() {
+    for (deadline, late) in [(1_i64, true), (9_999_999_999_999, false)] {
+        let f = Fixture::new();
+        let mut child = start_child(&f, "ORPHAN", &[]);
+        wait::until("the prompt", || prompts(&events(&f.yard, "crashy")) == 1);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        rusqlite::Connection::open(f.root.join(".branchyard/state.db"))
+            .unwrap()
+            .execute("UPDATE leases SET deadline_ms = ?1", [deadline])
+            .unwrap();
+        let yard = Yard::open(&f.root).unwrap();
+        let (reason, _) = recovered(&events(&yard, "crashy")).remove(0);
+        assert_eq!(
+            reason.contains("its max_duration deadline had passed"),
+            late,
+            "{reason}"
+        );
+    }
+}
+
 #[test]
 fn a_crash_before_the_prompt_was_submitted_says_the_turn_never_ran() {
     let f = Fixture::new();
@@ -420,6 +480,64 @@ fn a_recorded_snapshot_is_used_when_recovery_finishes_a_turn() {
     let found = recovered(&log);
     assert!(found[0].0.contains("the turn had ended"), "{}", found[0].0);
     assert!(found[0].1.is_empty());
+}
+
+/// An engine that recorded the turn's cost and died before its snapshot
+/// finished: recovery takes the snapshot, and does not add the cost again.
+#[test]
+fn a_turns_cost_is_recorded_once_when_recovery_finishes_its_snapshot() {
+    let f = Fixture::new();
+    f.task("WRITE r.txt=1").name("paid").run().unwrap();
+    let mut gone = Command::new("true").spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let usage = serde_json::json!({ "cost_usd": 0.25, "cumulative": true });
+    let mut db = rusqlite::Connection::open(f.root.join(".branchyard/state.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute("DELETE FROM events WHERE activity LIKE '%\"status\"%'", [])
+        .unwrap();
+    for activity in [
+        Activity::Harness(Event::UsageObserved {
+            turn: None,
+            usage: serde_json::from_value(usage).unwrap(),
+        }),
+        Activity::TurnCost { cost_usd: 0.25 },
+    ] {
+        tx.execute(
+            "INSERT INTO events (branch, incarnation, seq, at_ms, activity) \
+             SELECT branch, incarnation, MAX(seq) + 1, 1, ?1 FROM events WHERE branch = 'paid'",
+            [serde_json::to_string(&activity).unwrap()],
+        )
+        .unwrap();
+    }
+    let undone = tx
+        .execute(
+            "UPDATE steps SET outcome = NULL, finished_ms = NULL WHERE step = 'snapshot'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(undone, 1);
+    tx.execute(
+        "UPDATE leases SET owner = 'gone', pid = ?1, expires_ms = 9999999999999",
+        [dead],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    edit_record(&f.root, "paid", |record| {
+        record["info"]["status"] = serde_json::json!({"state": "running"});
+        record["info"]["candidate"] = serde_json::Value::Null;
+        record["info"]["turns"] = 0.into();
+    });
+
+    let yard = Yard::open(&f.root).unwrap();
+    let branch = yard.branch("paid").unwrap();
+    assert_eq!(branch.info().cost_usd, Some(0.25));
+    let costs = events(&yard, "paid")
+        .iter()
+        .filter(|e| matches!(e.activity, Activity::TurnCost { .. }))
+        .count();
+    assert_eq!(costs, 1);
 }
 
 #[test]

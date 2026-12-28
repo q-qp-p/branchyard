@@ -120,6 +120,10 @@ mod egress;
 mod endpoint;
 mod engine;
 mod environments;
+#[cfg(test)]
+mod fault;
+#[cfg(test)]
+mod fault_sweep;
 mod feedback;
 mod fleet;
 mod git;

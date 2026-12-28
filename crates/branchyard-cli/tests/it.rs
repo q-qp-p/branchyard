@@ -70,5 +70,7 @@ mod triggers;
 mod up;
 #[path = "wal_pair.rs"]
 mod wal_pair;
+#[path = "work.rs"]
+mod work;
 #[path = "workspace.rs"]
 mod workspace;

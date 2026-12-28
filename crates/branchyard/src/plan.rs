@@ -475,7 +475,7 @@ pub(crate) fn prepare(
     prompt: String,
 ) -> Result<(crate::run::Prepared, String), Error> {
     awaiting(yard, name)?;
-    let mut prepared = crate::run::prepare_send_with(yard, name, options, true, true)?;
+    let mut prepared = crate::run::prepare_send_with(yard, name, &prompt, options, true, true)?;
     let store = yard.store();
     let fence = prepared.lease.fence().clone();
     // Recheck under the lease: another approval may have won the race.
@@ -667,11 +667,7 @@ pub(crate) fn begin(
     profile: &branchyard_harness::profiles::Profile,
 ) -> Result<(), Error> {
     check_profile(profile)?;
-    record.plan = Some(PlanState {
-        phase: PlanPhase::Planning,
-        plan: None,
-        round: 1,
-    });
+    record.plan = Some(planning_state());
     let store = yard.store();
     store.write_fenced(record, fence)?;
     store.append(
@@ -683,6 +679,15 @@ pub(crate) fn begin(
         Some(fence),
     )?;
     Ok(())
+}
+
+/// A branch about to plan for the first time.
+pub(crate) fn planning_state() -> PlanState {
+    PlanState {
+        phase: PlanPhase::Planning,
+        plan: None,
+        round: 1,
+    }
 }
 
 /// Refuse planning with a profile whose tool requests never reach the

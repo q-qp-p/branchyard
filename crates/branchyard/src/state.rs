@@ -38,7 +38,9 @@ use serde_json::Value;
 use crate::delegation::Grant;
 use crate::graph::GraphBackend;
 use crate::storage::StorageBackend;
-use crate::{proc, BranchInfo, Error, Message, Provider, RecordedEvent, SteerState};
+use crate::{
+    proc, Activity, BranchInfo, BranchStatus, Error, Message, Provider, RecordedEvent, SteerState,
+};
 
 pub(crate) const DIR: &str = ".branchyard";
 
@@ -574,14 +576,9 @@ pub(crate) trait Backend: Send + Sync + fmt::Debug {
     /// another engine is refused with [`Error::BranchExists`].
     fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error>;
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error>;
-    /// Write `record` and append `event`, if given, then release the lease:
+    /// Write what `ending` says, if given, then release the lease:
     /// atomically.
-    fn finish(
-        &self,
-        fence: &Fence,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error>;
+    fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error>;
     /// Every held lease.
     fn leases(&self) -> Result<Vec<LeaseRow>, Error>;
     /// The branch's current incarnation; `None` for no such branch.
@@ -1350,6 +1347,70 @@ impl Store {
     }
 }
 
+/// What a lease ends with: the branch's record, and the events its log gets
+/// in the same transaction.
+///
+/// The fields are private and every constructor derives the
+/// [`Activity::Status`] event from the record, so a branch's status cannot
+/// change without its log saying so (rule P1 of
+/// `docs/durability-contract.md`): there is no way to write one alone.
+#[derive(Debug)]
+pub(crate) struct Ending<'a> {
+    record: &'a Record,
+    events: Vec<RecordedEvent>,
+}
+
+impl<'a> Ending<'a> {
+    /// `record`, and its status in the log, whether or not it changed: how a
+    /// turn, a merge or a recovery ends.
+    pub fn settled(record: &'a Record) -> Ending<'a> {
+        Ending {
+            record,
+            events: vec![RecordedEvent {
+                at_ms: now_ms(),
+                activity: Activity::Status(record.info.status.clone()),
+            }],
+        }
+    }
+
+    /// `record`, and its status in the log only if it is no longer `was`:
+    /// for a step that is not a turn, and must not read as one.
+    pub fn changed(record: &'a Record, was: &BranchStatus) -> Ending<'a> {
+        match record.info.status == *was {
+            true => Ending {
+                record,
+                events: Vec::new(),
+            },
+            false => Ending::settled(record),
+        }
+    }
+
+    /// Log `activity` too, before the status.
+    pub fn after(mut self, activity: Activity) -> Ending<'a> {
+        let event = RecordedEvent {
+            at_ms: now_ms(),
+            activity,
+        };
+        let status = matches!(
+            self.events.last().map(|e| &e.activity),
+            Some(Activity::Status(_))
+        );
+        self.events
+            .insert(self.events.len() - usize::from(status), event);
+        self
+    }
+
+    /// The record to store.
+    pub fn record(&self) -> &Record {
+        self.record
+    }
+
+    /// What to append to the log, in order.
+    pub fn events(&self) -> &[RecordedEvent] {
+        &self.events
+    }
+}
+
 /// What [`Store::acquire`] got.
 pub(crate) enum Taken {
     Granted(Lease),
@@ -1406,20 +1467,30 @@ impl Lease {
         self.heartbeat.as_ref().is_some_and(Heartbeat::lost)
     }
 
-    /// Write the final record and event and release the lease,
-    /// atomically; wakes waiting readers.
-    pub fn finish(
-        mut self,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error> {
+    /// Write the branch's record and what its log says of it, and release
+    /// the lease, atomically; wakes waiting readers.
+    pub fn finish(mut self, ending: &Ending<'_>) -> Result<(), Error> {
         self.done = true;
         self.heartbeat.take();
-        self.store.backend.finish(&self.fence, record, event)?;
-        if event.is_some() {
-            self.store.notify();
-        }
+        self.store.backend.finish(&self.fence, Some(ending))?;
+        self.store.notify();
         Ok(())
+    }
+
+    /// Release the lease, leaving the branch's record as it is stored.
+    pub fn release(mut self) -> Result<(), Error> {
+        self.done = true;
+        self.heartbeat.take();
+        self.store.backend.finish(&self.fence, None)
+    }
+
+    /// Stop renewing the lease and leave it held in the store, for recovery
+    /// to take over: what an engine that cannot record its turn's end does
+    /// with it. It lapses on its own if recovery cannot run either.
+    pub fn hand_over(mut self) -> Fence {
+        self.done = true;
+        self.heartbeat.take();
+        self.fence.clone()
     }
 }
 
@@ -1432,7 +1503,7 @@ impl Drop for Lease {
             // error: so it is logged, and the lease expires on its own.
             branchyard_support::best_effort(
                 "release a lease dropped without finish",
-                self.store.backend.finish(&self.fence, None, None),
+                self.store.backend.finish(&self.fence, None),
             );
         }
     }

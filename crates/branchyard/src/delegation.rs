@@ -3722,6 +3722,7 @@ impl Local {
                 seed: None,
                 actor: self.options.actor.clone().or_else(|| caller.actor.clone()),
                 task: None,
+                asked: None,
             },
         )?;
         record.info.status = BranchStatus::Waiting;
@@ -4298,7 +4299,8 @@ impl Local {
         self.require_descendant(branch, false)?;
         let _spawning = lock(&self.yard.hub.spawning);
         let narrowed = self.reserve_again(branch)?;
-        let mut prepared = run::prepare_send(&self.yard, branch, &self.child_options(), true)?;
+        let mut prepared =
+            run::prepare_send(&self.yard, branch, prompt, &self.child_options(), true)?;
         if let Some((from, to, parent)) = narrowed {
             if let Some(limits) = prepared
                 .record

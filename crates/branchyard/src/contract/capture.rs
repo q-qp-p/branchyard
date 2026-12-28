@@ -381,7 +381,10 @@ mod tests {
         };
         store
             .backend()
-            .finish(&first_attempt, Some(&record), None)
+            .finish(
+                &first_attempt,
+                Some(&crate::state::Ending::settled(&record)),
+            )
             .unwrap();
         let crate::state::Acquired::Granted(fence) = store
             .backend()
@@ -409,6 +412,9 @@ mod tests {
         std::fs::write(repo.root.join("outputs/artifacts.json"), manifest + "\n").unwrap();
         assert!(collect_artifacts(&yard, &record, &fence).is_err());
         assert_eq!(yard.artifacts("producer").unwrap(), first);
-        store.backend().finish(&fence, Some(&record), None).unwrap();
+        store
+            .backend()
+            .finish(&fence, Some(&crate::state::Ending::settled(&record)))
+            .unwrap();
     }
 }

@@ -218,7 +218,7 @@ impl WorkspaceRuntime {
                 Some(lease.fence()),
             )?;
         }
-        lease.finish(None, None)?;
+        lease.release()?;
         if let Some(error) = transfer_error {
             return Err(Error::State(error));
         }

@@ -29,10 +29,10 @@ use serde_json::Value;
 
 use crate::engine::{self, Driven, End, STEP_START, STEP_SUBMIT, STEP_TURN_END};
 use crate::record::{self, Recorder};
-use crate::state::{Lease, LeaseRow, Record, Taken, LEASE_TTL};
+use crate::state::{Fence, Lease, LeaseRow, Record, Taken, LEASE_TTL};
 use crate::{
-    placement, proc, Activity, BranchStatus, Error, Event, NativeSession, RecordedEvent, Recovery,
-    Yard,
+    placement, proc, run, Activity, BranchStatus, Error, Event, NativeSession, RecordedEvent,
+    Recovery, Yard,
 };
 
 /// Recover every branch that needs it. A branch that cannot be recovered
@@ -181,6 +181,20 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             }
         }
     }
+    // The worktree was never finished: nothing ran, and what is there is
+    // part of a checkout. Undone, not snapshotted, and made again by the
+    // branch's next turn.
+    let unfinished = match step(run::STEP_CREATE) {
+        Some(create) => create.outcome.is_none(),
+        None => {
+            record.info.turns == 0
+                && record.info.candidate.is_none()
+                && !record.info.worktree.exists()
+        }
+    };
+    if unfinished {
+        return never_made(yard, lease, record, why, killed).map(Some);
+    }
     // Setup cut short: the record still says it is not ready, so the
     // branch's next turn runs it again from the start.
     let setup = match step(crate::workspace::STEP_SETUP) {
@@ -212,7 +226,13 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
     });
     let prompt = step(STEP_SUBMIT)
         .and_then(|s| s.intent.get("prompt")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| record.info.prompt.clone());
+        .unwrap_or_else(|| {
+            // Never submitted: what the turn was asked for, stored with its
+            // lease.
+            run::keep_first_prompt(&mut record);
+            let asked = record.retry.as_ref();
+            asked.unwrap_or(&record.info.prompt).clone()
+        });
     let cut_off = ended.is_none();
     let clock = store.backend().clock_ms()?;
     let late = row
@@ -348,6 +368,63 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         reason,
         killed,
     }))
+}
+
+/// Settle a branch whose engine stopped before its worktree was made.
+fn never_made(
+    yard: &Yard,
+    lease: Lease,
+    mut record: Record,
+    why: &str,
+    killed: Vec<u32>,
+) -> Result<Recovery, Error> {
+    let store = yard.store();
+    let name = record.info.name.clone();
+    run::unmake(yard, &record)?;
+    let reason = format!(
+        "{why} before its worktree was made; the turn never ran: `by send {name} --retry` makes \
+         it and runs its prompt"
+    );
+    run::keep_first_prompt(&mut record);
+    record.info.status = BranchStatus::Interrupted;
+    let mut recorder = Recorder::fenced(&store, lease.fence(), None);
+    recorder.record(Activity::Recovered {
+        reason: reason.clone(),
+        killed: killed.clone(),
+    })?;
+    recorder.finish(lease, &record)?;
+    crate::graph::settled(yard, &name, None);
+    Ok(Recovery {
+        branch: name,
+        status: record.info.status,
+        reason,
+        killed,
+    })
+}
+
+/// Settle the turn of `fence`, whose own engine is alive but could not go on
+/// with it because of `error` (a full disk, a store that did not answer), as
+/// if that engine had died: its prompt may have been submitted, so what is
+/// known comes from its journal and nothing else. The lease is still held in
+/// the store ([`Lease::hand_over`]); if this fails too, it lapses, and the
+/// next look at the branch recovers it.
+pub(crate) fn unrecorded(
+    yard: &Yard,
+    fence: &Fence,
+    error: &Error,
+) -> Result<Option<Recovery>, Error> {
+    let leases = yard.store().backend().leases()?;
+    match leases
+        .iter()
+        .find(|row| row.branch == fence.branch && row.generation == fence.generation)
+    {
+        Some(row) => lease(
+            yard,
+            row,
+            &format!("its engine could not record the turn ({error})"),
+        ),
+        None => Ok(None),
+    }
 }
 
 /// A delegated child whose lost turn left work in its worktree comes back

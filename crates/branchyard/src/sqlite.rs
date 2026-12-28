@@ -25,9 +25,9 @@ use serde_json::Value;
 
 use crate::graph::{Dependency, GraphBackend, GraphCommit};
 use crate::state::{
-    pick_port, Acquired, Backend, Begun, FeedRow, Fence, LeaseRow, Owner, PoolBackend, PortBackend,
-    ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow, SlotRow,
-    SlotState, SteerRow, StepRow,
+    pick_port, Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, PoolBackend,
+    PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow,
+    SlotRow, SlotState, SteerRow, StepRow,
 };
 use crate::storage::{
     ArtifactRef, ArtifactRow, Identity, LegacyBinder, LegacyBranch, LockOutcome, NewArtifact,
@@ -1047,7 +1047,14 @@ impl Sqlite {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| db("begin", e))?;
         let value = f(&tx)?;
+        #[cfg(test)]
+        let nth = crate::fault::before_commit(full)?;
         tx.commit().map_err(|e| db("commit", e))?;
+        #[cfg(test)]
+        {
+            drop(guard);
+            crate::fault::after_commit(nth);
+        }
         Ok(value)
     }
 
@@ -1413,22 +1420,20 @@ impl Backend for Sqlite {
             )
             .map_err(|e| db("renew", e))?;
             Ok(())
-        })
+        })?;
+        #[cfg(test)]
+        crate::fault::renewed();
+        Ok(())
     }
 
-    fn finish(
-        &self,
-        fence: &Fence,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error> {
+    fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error> {
         self.tx(true, |tx| {
             check(tx, fence)?;
-            if let Some(record) = record {
-                put(tx, record)?;
-            }
-            if let Some(event) = event {
-                insert_event(tx, &fence.branch, event)?;
+            if let Some(ending) = ending {
+                put(tx, ending.record())?;
+                for event in ending.events() {
+                    insert_event(tx, &fence.branch, event)?;
+                }
             }
             tx.execute(
                 "UPDATE leases SET owner = NULL, expires_ms = 0 WHERE branch = ?1",
@@ -4944,7 +4949,7 @@ mod tests {
             store.append("b", &event(), Some(&first)).map(|_| ()),
             store.renew(&first, TTL),
             store.set_deadline(&first, Some(1)),
-            store.finish(&first, Some(&record("b")), None),
+            store.finish(&first, Some(&Ending::settled(&record("b")))),
         ] {
             assert!(
                 matches!(&refused, Err(Error::Fenced(why)) if why.contains("superseded")),
@@ -4953,7 +4958,7 @@ mod tests {
         }
         assert_eq!(store.append("b", &event(), Some(&second)).unwrap(), 2);
         store
-            .finish(&second, Some(&record("b")), Some(&event()))
+            .finish(&second, Some(&Ending::settled(&record("b"))))
             .unwrap();
         assert!(matches!(
             store.renew(&second, TTL),
@@ -4974,7 +4979,7 @@ mod tests {
         );
         let row = store.leases().unwrap().remove(0);
         assert!(row.stale(now_ms()).unwrap().contains("expired"));
-        store.finish(&fence, None, None).unwrap();
+        store.finish(&fence, None).unwrap();
         let next = granted(store.acquire(&record("b"), &owner("b"), TTL).unwrap());
         assert_eq!((next.generation, next.turn), (2, 2));
     }
@@ -5025,7 +5030,7 @@ mod tests {
             store.cancel_requested(&fence).unwrap().as_deref(),
             Some("first")
         );
-        store.finish(&fence, None, None).unwrap();
+        store.finish(&fence, None).unwrap();
         let next = granted(store.acquire(&record("b"), &owner("a"), TTL).unwrap());
         assert_eq!(store.cancel_requested(&next).unwrap(), None);
     }
@@ -5076,7 +5081,7 @@ mod tests {
             Err(Error::BranchExists(_))
         ));
         let fence = granted(store.acquire(&record("gone"), &owner("b"), TTL).unwrap());
-        store.finish(&fence, None, None).unwrap();
+        store.finish(&fence, None).unwrap();
         let names: Vec<String> = store
             .reservations()
             .unwrap()

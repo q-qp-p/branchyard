@@ -34,8 +34,7 @@ use branchyard_workspace::Git;
 
 use super::large::{self, At, ChunkStore, Large, Pointer, DEFAULT_THRESHOLD};
 use super::{Task, TaskFiles, TaskView, LEAVE_OUT, TASK_DIR};
-use crate::{Activity, BranchStatus, Error, RecordedEvent, Yard};
-use branchyard_support::time::now_ms;
+use crate::{BranchStatus, Error, Yard};
 
 /// Where the folder is known to be.
 pub(crate) const FOLDER_REF: &str = "refs/branchyard/folder";
@@ -715,11 +714,7 @@ fn finish(
             target: "main".into(),
             commit: journal.new.clone(),
         };
-        let event = RecordedEvent {
-            at_ms: now_ms(),
-            activity: Activity::Status(record.info.status.clone()),
-        };
-        lease.finish(Some(&record), Some(&event))?;
+        lease.finish(&crate::state::Ending::settled(&record))?;
     }
     branchyard_support::cleanup_file(journal_path(owned));
     Ok(())

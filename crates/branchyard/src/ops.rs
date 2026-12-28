@@ -9,12 +9,11 @@ use branchyard_workspace::{Candidate, Check, Commit, DiffStat, IntegrationError,
 use serde_json::json;
 
 use crate::record::Recorder;
-use crate::state::{Begun, Lease, Record, Store, Taken};
+use crate::state::{Begun, Ending, Lease, Record, Store, Taken};
 use crate::{
     git, names, recover, Activity, BranchInfo, BranchStatus, Error, FailedCheck, Merged,
-    RecordedEvent, RemoveOptions, Yard,
+    RemoveOptions, Yard,
 };
-use branchyard_support::time::now_ms;
 
 /// How long a branch's check may run during a merge.
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -161,11 +160,7 @@ pub(crate) fn merge(yard: &Yard, name: &str, target: &str) -> Result<Merged, Err
             recorder.record(activity)?;
         }
     }
-    let event = RecordedEvent {
-        at_ms: now_ms(),
-        activity: Activity::Status(record.info.status.clone()),
-    };
-    lease.finish(Some(&record), Some(&event))?;
+    lease.finish(&Ending::settled(&record))?;
     Ok(merged)
 }
 
@@ -207,11 +202,7 @@ pub(crate) fn discard(yard: &Yard, name: &str, reason: &str) -> Result<BranchInf
             recorder.record(activity)?;
         }
     }
-    let event = RecordedEvent {
-        at_ms: now_ms(),
-        activity: Activity::Status(record.info.status.clone()),
-    };
-    lease.finish(Some(&record), Some(&event))?;
+    lease.finish(&Ending::settled(&record))?;
     // What waited for it can never start now.
     crate::graph::settled(yard, name, None);
     Ok(record.info)

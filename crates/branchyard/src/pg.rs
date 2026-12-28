@@ -51,9 +51,9 @@ use serde_json::Value;
 
 use crate::graph::{Dependency, GraphBackend, GraphCommit};
 use crate::state::{
-    pick_port, Acquired, Backend, Begun, FeedRow, Fence, LeaseRow, Owner, PoolBackend, PortBackend,
-    ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow, SlotRow,
-    SlotState, SteerRow, StepRow,
+    pick_port, Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, PoolBackend,
+    PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow,
+    SlotRow, SlotState, SteerRow, StepRow,
 };
 use crate::storage::{
     ArtifactRef, ArtifactRow, Identity, LegacyBinder, LegacyBranch, LockOutcome, NewArtifact,
@@ -1724,16 +1724,11 @@ impl Backend for Postgres {
         })
     }
 
-    fn finish(
-        &self,
-        fence: &Fence,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error> {
+    fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error> {
         let release = |tx: &mut Transaction<'_>| -> R<()> {
             self.check(tx, fence)?;
-            if let Some(record) = record {
-                self.put(tx, record)?;
+            if let Some(ending) = ending {
+                self.put(tx, ending.record())?;
             }
             tx.execute(
                 "UPDATE by_leases SET owner = NULL, expires_ms = 0 WHERE repo = $1 AND branch = $2",
@@ -1742,13 +1737,15 @@ impl Backend for Postgres {
             .map_err(db("release"))?;
             Ok(())
         };
-        match event {
-            Some(event) => self.appending(true, |tx, feed| {
+        match ending.map(Ending::events).unwrap_or_default() {
+            [] => self.tx(true, release),
+            events => self.appending(true, |tx, feed| {
                 release(tx)?;
-                self.insert_event(tx, feed, &fence.branch, event)?;
+                for event in events {
+                    self.insert_event(tx, feed, &fence.branch, event)?;
+                }
                 Ok(())
             }),
-            None => self.tx(true, release),
         }
     }
 

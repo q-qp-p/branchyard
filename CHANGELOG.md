@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `by send --retry` runs the prompt that was cut off. After a crash early in a second or later turn it ran the branch's first prompt again.
+- A branch whose engine stopped while its worktree was being made can be retried. It ended `failed`, and neither `--retry` nor a new prompt could start it; only `by rm` helped. A checkout cut short is made again instead of being taken for work that deletes files.
+- A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.
+- A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
+- One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
+- `by run` starts 52 `git` processes however many branches there are. It started one more for each branch: 61 with ten.
+
 ## 0.10.0 - 2026-12-18
 
 - Keep each Anvil connector’s CLI and SDK defaults tied to its own ID, even when two connectors serve identical bundles.

@@ -16,7 +16,7 @@ use crate::engine::{self, Turn};
 use crate::placement;
 use crate::record;
 use crate::recover;
-use crate::state::{Lease, Record, Taken};
+use crate::state::{Ending, Lease, Record, Taken};
 use crate::{
     git, harness, names, Branch, BranchInfo, BranchStatus, CandidateInfo, Error, NativeSession,
     Provider, Provisioning, TaskOptions, Yard,
@@ -106,6 +106,11 @@ pub(crate) struct NewBranch<'a> {
     /// `None` for a branch that is part of another's work (a delegated
     /// child, an adopted worktree).
     pub task: Option<crate::tasks::Joining>,
+    /// What its first turn was asked for, for a top-level branch: its limits,
+    /// result contract, plan and goal are stored with the branch's first
+    /// write, so no crash leaves a branch that a retry would run without
+    /// them.
+    pub asked: Option<&'a TaskOptions>,
     /// Tools it is denied outright, stored with it; see [`Record::deny`].
     pub deny: Vec<String>,
     /// The run lets the harness's own permissions decide what its profile
@@ -133,7 +138,7 @@ pub(crate) fn with_denials(kept: &[String], added: &[String]) -> Vec<String> {
 }
 
 /// The journaled step that creates a branch's worktree.
-const STEP_CREATE: &str = "create";
+pub(crate) const STEP_CREATE: &str = "create";
 
 /// Write the record for a reserved name, take its lease for the first
 /// turn, and create its worktree as a journaled step. A worktree that
@@ -156,7 +161,8 @@ pub(crate) fn create(yard: &Yard, mut new: NewBranch<'_>) -> Result<(Record, Lea
 pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Result<Record, Error> {
     let branch = names::validate(new.name)?;
     let created_ms = now_ms();
-    Ok(Record {
+    let asked = new.asked;
+    let mut record = Record {
         info: BranchInfo {
             name: new.name.to_owned(),
             git_branch: branch.branch(),
@@ -227,7 +233,40 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
         credential: None,
         instructions_digest: None,
         capabilities_digest: None,
-    })
+    };
+    if let Some(options) = asked {
+        crate::delegation::remember_limits(&mut record, &options.budget);
+        record.result_contract = options.result.clone();
+        record.plan = options.plan.then(crate::plan::planning_state);
+        record.goal = options.goal.as_ref().map(crate::goal::state);
+    }
+    Ok(record)
+}
+
+/// Whether `record`'s branch was never made: no turn of it ran and git has
+/// neither its worktree nor its branch, as [`unmake`] leaves it. Its next
+/// turn makes it first.
+fn never_made(yard: &Yard, record: &Record) -> Result<bool, Error> {
+    Ok(record.info.turns == 0
+        && record.info.candidate.is_none()
+        && !record.info.worktree.exists()
+        && !git::branch_exists(&yard.root, &record.info.git_branch)?)
+}
+
+/// Undo what a cut-short [`materialize`] left of `record`'s worktree and git
+/// branch. Nothing ran in it, so nothing of it is anyone's work: a checkout
+/// a crash stopped halfway lacks files its base has, and must never be taken
+/// for a turn's changes.
+pub(crate) fn unmake(yard: &Yard, record: &Record) -> Result<(), Error> {
+    let branch = names::validate(&record.info.name)?;
+    let _lock = git::lock();
+    yard.repo
+        .undo_creation(
+            &branch,
+            &Commit(record.info.base.clone()),
+            &record.info.worktree,
+        )
+        .map_err(git::error)
 }
 
 /// Create the worktree of a branch whose first turn holds `lease`, from
@@ -340,6 +379,7 @@ pub(crate) fn materialize(
                 record.info.status = BranchStatus::Failed {
                     reason: reason.clone(),
                 };
+                keep_first_prompt(&mut record);
                 json!({ "error": reason })
             }
         };
@@ -354,21 +394,45 @@ pub(crate) fn materialize(
     match settled {
         Ok(()) => Ok((record, lease)),
         Err(error) => {
+            branchyard_support::best_effort(
+                "undo the branch's unfinished worktree",
+                unmake(yard, &record),
+            );
+            keep_first_prompt(&mut record);
             record.info.status = BranchStatus::Failed {
                 reason: format!("could not create the branch: {error}"),
             };
-            branchyard_support::best_effort("finish the lease", lease.finish(Some(&record), None));
+            branchyard_support::best_effort(
+                "finish the lease",
+                lease.finish(&Ending::settled(&record)),
+            );
             Err(error)
         }
     }
 }
 
+/// Keep the prompt of a branch whose first turn will not run, for
+/// `by send --retry`: as that turn would have submitted it.
+pub(crate) fn keep_first_prompt(record: &mut Record) {
+    let task = &record.info.prompt;
+    if record.info.turns > 0 || record.retry.is_some() || task.trim().is_empty() {
+        return;
+    }
+    record.retry = Some(match crate::plan::planning(record) {
+        true => crate::plan::planning_prompt(task),
+        // A child's stored prompt already carries its contract.
+        false if record.info.depth > 0 => task.clone(),
+        false => crate::contract::prompt(task, record.result_contract.as_ref()),
+    });
+}
+
 /// Settle a branch that was created but whose turn will not run.
 pub(crate) fn abandon(lease: Lease, mut record: Record, why: &Error) {
+    keep_first_prompt(&mut record);
     record.info.status = BranchStatus::Failed {
         reason: format!("its turn did not start: {why}"),
     };
-    branchyard_support::best_effort("finish the lease", lease.finish(Some(&record), None));
+    branchyard_support::best_effort("finish the lease", lease.finish(&Ending::settled(&record)));
 }
 
 /// Start a new top-level branch's plan and goal, as `options` ask, under
@@ -523,6 +587,7 @@ pub(crate) fn run(yard: &Yard, prompt: &str, options: &TaskOptions) -> Result<Br
             seed: None,
             actor: options.actor.clone(),
             task: Some(joining),
+            asked: Some(options),
         },
     );
     let (mut record, lease) = record.inspect_err(|_| store.release(&name))?;
@@ -626,6 +691,7 @@ pub(crate) fn run_on(
                 seed: None,
                 actor: options.actor.clone(),
                 task: Some(joining.clone()),
+                asked: Some(options),
             },
         )
         .and_then(|(mut record, lease)| {
@@ -800,6 +866,7 @@ pub(crate) fn run_attempts(
                 seed: None,
                 actor: options.actor.clone(),
                 task: Some(joining.clone()),
+                asked: Some(options),
             },
         )
         .and_then(|(mut record, lease)| {
@@ -1050,7 +1117,7 @@ pub(crate) fn send(
     prompt: &str,
     options: &TaskOptions,
 ) -> Result<Branch, Error> {
-    let prepared = prepare_send(yard, name, options, false)?;
+    let prepared = prepare_send(yard, name, prompt, options, false)?;
     let prompt = prepared.prompt(prompt);
     // The edit was committed with the lease. Automatic wakes use the stored
     // provisioning rather than replaying the command that changed it.
@@ -1122,10 +1189,11 @@ pub(crate) fn retry_prompt(record: &Record) -> Result<String, Error> {
 pub(crate) fn prepare_send(
     yard: &Yard,
     name: &str,
+    prompt: &str,
     options: &TaskOptions,
     idle: bool,
 ) -> Result<Prepared, Error> {
-    prepare_send_with(yard, name, options, idle, false)
+    prepare_send_with(yard, name, prompt, options, idle, false)
 }
 
 /// [`prepare_send`]; `plan` also takes a branch awaiting plan approval, as
@@ -1133,11 +1201,13 @@ pub(crate) fn prepare_send(
 pub(crate) fn prepare_send_with(
     yard: &Yard,
     name: &str,
+    prompt: &str,
     options: &TaskOptions,
     idle: bool,
     plan: bool,
 ) -> Result<Prepared, Error> {
-    prepare(yard, name, options, idle, plan, false)?.ok_or_else(|| Error::Running(name.to_owned()))
+    prepare(yard, name, prompt, options, idle, plan, false)?
+        .ok_or_else(|| Error::Running(name.to_owned()))
 }
 
 /// The automatic wake of a branch waiting on its children
@@ -1146,14 +1216,18 @@ pub(crate) fn prepare_send_with(
 pub(crate) fn prepare_wake(
     yard: &Yard,
     name: &str,
+    prompt: &str,
     options: &TaskOptions,
 ) -> Result<Option<Prepared>, Error> {
-    prepare(yard, name, options, true, false, true)
+    prepare(yard, name, prompt, options, true, false, true)
 }
 
+/// `prompt` is what the turn was asked for. It is stored with the lease, so
+/// an engine that stops before submitting it leaves it for `--retry`.
 fn prepare(
     yard: &Yard,
     name: &str,
+    prompt: &str,
     options: &TaskOptions,
     idle: bool,
     plan: bool,
@@ -1322,7 +1396,8 @@ fn prepare(
     // fields the turn uses, and set for a record from before it was kept.
     record.info.provider = crate::providers::label_of(record.provider.as_ref());
     record.info.isolated = record.home.is_some() && !placement::sandboxed(record.provider.as_ref());
-    if !record.info.worktree.is_dir() {
+    let make = never_made(yard, &record)?;
+    if !make && !record.info.worktree.is_dir() {
         return Err(Error::State(format!(
             "{name}'s worktree {} is missing",
             record.info.worktree.display()
@@ -1476,6 +1551,7 @@ fn prepare(
         .cloned();
     record.info.status = BranchStatus::Running;
     // Written with the lease below.
+    record.retry = Some(prompt.to_owned());
     crate::delegation::remember_limits(&mut record, &options.budget);
     // A turn something other than a wake starts resets the count of
     // automatic wakes; a wake adds one.
@@ -1500,6 +1576,13 @@ fn prepare(
             Taken::Granted(lease) => lease,
             Taken::Stale => return Err(Error::Running(name.to_owned())),
         },
+    };
+    // Its first turn never ran and left no worktree: this one makes it. A
+    // worktree that cannot be made leaves the record `Failed`, which the
+    // engine records as this turn's end.
+    let (record, lease) = match make {
+        true => materialize(yard, record, lease)?,
+        false => (record, lease),
     };
     Ok(Some(Prepared {
         record,
@@ -1765,6 +1848,7 @@ pub(crate) fn fork(
             seed,
             actor: options.actor.clone().or(parent.actor.clone()),
             task: Some(joining),
+            asked: Some(options),
         },
     )
     .inspect_err(|_| store.release(&reserved))?;
@@ -1928,6 +2012,10 @@ pub(crate) fn reincarnate_with(
     // A reincarnation never continues a session, so it never shares its
     // parent's home unless isolation or a sandbox provider asks for one.
     let home = private.then(|| store.home(&reserved));
+    let asked = TaskOptions {
+        result: options.result.clone().or(parent.result_contract.clone()),
+        ..options.clone()
+    };
     let record = create(
         yard,
         NewBranch {
@@ -1963,11 +2051,11 @@ pub(crate) fn reincarnate_with(
                 &parent.info.prompt,
                 options,
             )?),
+            asked: Some(&asked),
         },
     )
     .inspect_err(|_| store.release(&reserved))?;
-    let (mut record, lease) = record;
-    record.result_contract = options.result.clone().or(parent.result_contract.clone());
+    let (record, lease) = record;
     if let Some(contract) = &record.result_contract {
         if let Err(error) = contract
             .check()

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::record::Recorder;
 use crate::run::{self, NewBranch};
-use crate::state::Taken;
+use crate::state::{Ending, Taken};
 use crate::{harness, names, Activity, Branch, BranchStatus, Error, Yard};
 
 /// What `by adopt` recorded about the session it adopted, as the branch's
@@ -92,6 +92,7 @@ pub(crate) fn adopt(yard: &Yard, spec: AdoptSpec) -> Result<Branch, Error> {
             seed: None,
             actor: None,
             task: None,
+            asked: None,
         },
     )
     .inspect_err(|_| store.release(&name))?;
@@ -105,7 +106,10 @@ pub(crate) fn adopt(yard: &Yard, spec: AdoptSpec) -> Result<Branch, Error> {
     let (mut record, lease) = run::materialize(yard, record, lease)?;
     if let BranchStatus::Failed { reason } = &record.info.status {
         let reason = reason.clone();
-        branchyard_support::best_effort("finish the lease", lease.finish(Some(&record), None));
+        branchyard_support::best_effort(
+            "finish the lease",
+            lease.finish(&Ending::settled(&record)),
+        );
         return Err(Error::State(format!("{name}: {reason}")));
     }
     if let Some(diff) = spec.diff.as_ref().filter(|d| !d.is_empty()) {
@@ -117,7 +121,10 @@ pub(crate) fn adopt(yard: &Yard, spec: AdoptSpec) -> Result<Branch, Error> {
             record.info.status = BranchStatus::Failed {
                 reason: format!("the session's diff did not apply: {error}"),
             };
-            branchyard_support::best_effort("finish the lease", lease.finish(Some(&record), None));
+            branchyard_support::best_effort(
+                "finish the lease",
+                lease.finish(&Ending::settled(&record)),
+            );
             branchyard_support::best_effort("remove the branch", yard.remove(&name));
             return Err(Error::State(format!(
                 "the session's uncommitted diff does not apply to {}: {error}",

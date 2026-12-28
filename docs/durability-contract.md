@@ -65,7 +65,7 @@ staged ──promote──▶ begun ──answer──▶ confirmed ──▶ un
 
 | # | Rule | Branchyard |
 |---|---|---|
-| P1 | Every write that changes a branch's status appends its status event in the same transaction, so the record's status is the log's last | `Recorder::finish`, and each status write; `Yard::drift` checks it ([the record and the log](durability.md#the-record-and-the-log)) |
+| P1 | Every write that changes a branch's status appends its status event in the same transaction, so the record's status is the log's last | A lease ends only with an `Ending`, whose fields are private and whose status event is made from the record, so a record cannot be written without it; and each other status write; `Yard::drift` checks it ([the record and the log](durability.md#the-record-and-the-log)) |
 
 ## Conformance scenarios
 
@@ -75,6 +75,9 @@ Each is a scenario either implementation can run against its own store; the Bran
 |---|---|---|
 | An owner killed after submitting its prompt: recovered, its processes killed, the prompt received once | T1, T2 | `tests/durable.rs` `a_killed_engine_is_recovered_its_harness_killed_and_nothing_resubmitted` |
 | The turn after a lost one is told which calls it made and what is known of each | T3 | `tests/effects.rs` `the_turn_after_a_lost_one_is_told_which_calls_it_made` |
+| An owner killed at any commit or `git` call of a turn or a merge, or whose write or `git` call fails there: recovered, nothing submitted again, the way on it offers works, the work integrated once | T1, T2, T4, P1 | `fault_sweep.rs`, one test per fault ([the fault sweep](durability.md#the-fault-sweep)) |
+| Two owners acting on one branch, the first held at any commit or `git` call: what is left is what some order of the two explains | O1, O3, P1 | `fault_sweep.rs` `a_merge_and_a_removal_leave_one_story` and the four after it |
+| A turn that never ran is retried with its own prompt, not an earlier one | T3 | `fault_sweep.rs` `a_second_turn_survives_a_crash_before_every_commit` |
 | A recorded step is used, not taken again | T4 | `tests/durable.rs` `a_recorded_snapshot_is_used_when_recovery_finishes_a_turn` |
 | A rewind across a changed lockfile runs setup again before the next turn; one that leaves the inputs alone does not | T5 | `tests/workspace.rs` `a_rewind_across_a_changed_lockfile_runs_setup_again_before_the_next_turn` |
 | A lost answer is unknown, never retried, and settled by the lookup | E1–E3 | `tests/effects.rs` `a_lost_answer_is_unknown_until_the_lookup_settles_it` |

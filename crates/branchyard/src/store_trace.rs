@@ -23,8 +23,8 @@ use branchyard_support::trace;
 use serde_json::Value;
 
 use crate::state::{
-    Acquired, Backend, Begun, FeedRow, Fence, LeaseRow, Owner, ProcessRow, Record, ReservationRow,
-    SteerRow, StepRow,
+    Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, ProcessRow, Record,
+    ReservationRow, SteerRow, StepRow,
 };
 use crate::{Error, Message, RecordedEvent, SteerState};
 
@@ -120,13 +120,8 @@ impl Backend for Traced {
         self.query("renew", || self.inner.renew(fence, ttl))
     }
 
-    fn finish(
-        &self,
-        fence: &Fence,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error> {
-        self.query("finish", || self.inner.finish(fence, record, event))
+    fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error> {
+        self.query("finish", || self.inner.finish(fence, ending))
     }
 
     fn leases(&self) -> Result<Vec<LeaseRow>, Error> {

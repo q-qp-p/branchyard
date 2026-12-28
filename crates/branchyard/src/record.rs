@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::live_trace::LiveTrace;
-use crate::state::{Fence, Lease, Record, Store};
+use crate::state::{Ending, Fence, Lease, Record, Store};
 use crate::{Activity, BranchEvent, Error, FeedEvent, FeedPage, Observer, Page, RecordedEvent};
 use branchyard_support::time::now_ms;
 
@@ -109,20 +109,17 @@ impl Recorder {
     /// Write the turn's final record and its status event and release the
     /// lease, atomically; then call the observer.
     pub fn finish(&mut self, lease: Lease, record: &Record) -> Result<(), Error> {
-        let entry = RecordedEvent {
-            at_ms: now_ms(),
-            activity: Activity::Status(record.info.status.clone()),
-        };
-        lease.finish(Some(record), Some(&entry))?;
+        lease.finish(&Ending::settled(record))?;
+        let activity = Activity::Status(record.info.status.clone());
         if let Some(live) = &mut self.live {
-            live.observe(&entry.activity);
+            live.observe(&activity);
         }
         if let Some(observer) = &self.observer {
             observe(
                 observer,
                 &BranchEvent {
                     branch: self.branch.clone(),
-                    activity: entry.activity,
+                    activity,
                 },
             );
         }

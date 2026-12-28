@@ -1589,3 +1589,122 @@ fn a_detached_worktree_is_adopted_as_a_branch() {
         .is_none());
     assert!(!git(&f.root(), &["branch", "--list", "by/blocked"]).contains("blocked"));
 }
+
+/// One `by/*` worktree nobody recorded a base for (made by hand, or its key
+/// removed) is that branch's problem: every other branch's turns look
+/// themselves up, and must not fail on it.
+#[test]
+fn a_worktree_without_a_base_fails_only_its_own_lookup() {
+    let fixture = Fixture::new();
+    let healthy = fixture.workspace("healthy");
+    let bare = fixture.dir.join("by-hand");
+    git(
+        &fixture.root(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "by/hand",
+            bare.to_str().unwrap(),
+        ],
+    );
+    let found = fixture.repo.workspace(&healthy.name).unwrap().unwrap();
+    assert_eq!(found, healthy);
+    let hand: BranchName = "hand".parse().unwrap();
+    assert!(matches!(
+        fixture.repo.workspace(&hand),
+        Err(GitError::MissingBase(name)) if name == hand
+    ));
+}
+
+/// What a creation can leave behind, from the first thing it writes to the
+/// last, and what it did not make.
+#[test]
+fn an_unfinished_creation_is_undone_and_nothing_else_is() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let name: BranchName = "torn".parse().unwrap();
+    let base = fixture.repo.resolve("HEAD").unwrap();
+    let dir = fixture.dir.join("torn");
+    let at = dir.to_str().unwrap().to_owned();
+    let key = "branch.by/torn.branchyardBase";
+    let undo = || fixture.repo.undo_creation(&name, &base, &dir).unwrap();
+    let nothing_left = |what: &str| {
+        assert!(!dir.exists(), "{what}: the directory");
+        assert!(
+            fixture.repo.resolve("by/torn").is_err(),
+            "{what}: the branch"
+        );
+        let config = git(&root, &["config", "--list", "--local"]);
+        assert!(!config.contains("by/torn"), "{what}: {config}");
+        let listed = git(&root, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains(&at), "{what}: {listed}");
+    };
+    let record = || git(&root, &["config", key, base.as_str()]);
+    let add = || git(&root, &["worktree", "add", "-q", "-b", "by/torn", &at]);
+
+    undo();
+    nothing_left("nothing was made");
+    record();
+    undo();
+    nothing_left("only the base was recorded");
+    record();
+    git(&root, &["branch", "by/torn"]);
+    fs::create_dir(&dir).unwrap();
+    undo();
+    nothing_left("no worktree was registered");
+    record();
+    add();
+    git(
+        &root,
+        &["worktree", "lock", "--reason", "initializing", &at],
+    );
+    fs::write(dir.join("half"), "a checkout cut short").unwrap();
+    undo();
+    nothing_left("the checkout was cut short");
+    record();
+    add();
+    fs::remove_file(dir.join(".git")).unwrap();
+    undo();
+    nothing_left("an earlier undo was cut short");
+    record();
+    git(&root, &["worktree", "add", "-q", "--detach", &at]);
+    undo();
+    nothing_left("a pool's worktree was moved and not switched");
+
+    // Not this creation's: files where the worktree would go, with a base
+    // recorded and without one.
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("mine"), "keep").unwrap();
+    undo();
+    record();
+    undo();
+    assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "keep");
+    fs::remove_dir_all(&dir).unwrap();
+
+    // Nor a branch that has work on it.
+    let made = fixture.repo.create_branch(&name, &base, &dir).unwrap();
+    fs::write(made.path.join("work"), "done").unwrap();
+    made.snapshot("work").unwrap().unwrap();
+    undo();
+    assert!(dir.join("work").exists());
+    assert_ne!(fixture.repo.resolve("by/torn").unwrap(), base);
+}
+
+/// `git worktree add -b` that fails once it has made the branch must not
+/// leave it: the name could never be created again.
+#[test]
+fn a_creation_that_fails_leaves_nothing_behind() {
+    let fixture = Fixture::new();
+    let name: BranchName = "taken".parse().unwrap();
+    let base = fixture.repo.resolve("HEAD").unwrap();
+    let dir = fixture.dir.join("taken");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("mine"), "keep").unwrap();
+    fixture.repo.create_branch(&name, &base, &dir).unwrap_err();
+    assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "keep");
+    assert!(fixture.repo.resolve("by/taken").is_err());
+    fs::remove_dir_all(&dir).unwrap();
+    fixture.repo.create_branch(&name, &base, &dir).unwrap();
+}

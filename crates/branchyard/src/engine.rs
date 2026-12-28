@@ -44,7 +44,7 @@ use crate::placement::{Placement, SandboxPlan};
 use crate::projection::{ENV_BRANCH, ENV_ROOT};
 use crate::record::Recorder;
 use crate::startup::{Phase as StartPhase, StartupPath};
-use crate::state::{Begun, Fence, Lease, ProcessRow, Record, Store};
+use crate::state::{Begun, Ending, Fence, Lease, ProcessRow, Record, Store};
 use crate::store_codec::deadline_capped;
 use crate::{
     git, names, Activity, Branch, BranchStatus, Budget, CandidateInfo, DecisionSource,
@@ -467,7 +467,11 @@ fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
             crate::wake::remember(turn.yard, &record, turn.options);
             recorder.finish(lease, &record)
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            // Settled below, from what the store knows of the turn.
+            lease.hand_over();
+            Err(error)
+        }
     };
     let result = match result {
         Ok(()) => Ok(Branch {
@@ -475,16 +479,7 @@ fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
             info: record.info,
         }),
         Err(error @ Error::Fenced(_)) => Err(error),
-        Err(error) => {
-            record.info.status = BranchStatus::Failed {
-                reason: error.to_string(),
-            };
-            branchyard_support::best_effort(
-                "finish the turn's journal step",
-                store.backend().finish(&fence, Some(&record), None),
-            );
-            Err(error)
-        }
+        Err(error) => settle_broken(&turn, &fence, record, error),
     };
     // Children its branch now contains are merged, however they got
     // there (a merge its harness ran, a checkpoint of an integration).
@@ -536,6 +531,60 @@ fn execute_turn(turn: Turn<'_>, lease: Lease) -> Result<Branch, Error> {
         }
     }
     result
+}
+
+/// End a turn its engine could not go on with because of `error`, which is
+/// not that another engine owns the branch.
+///
+/// Before its prompt was submitted nothing happened: the turn failed, and
+/// its prompt is kept for `by send --retry`. From then on the harness may
+/// have done anything, so the turn is settled as recovery settles one whose
+/// engine died: from its journal, keeping the work in its worktree and what
+/// is known of its end. `Ok` when that end had been recorded and the turn
+/// finished after all.
+fn settle_broken(
+    turn: &Turn<'_>,
+    fence: &Fence,
+    mut record: Record,
+    error: Error,
+) -> Result<Branch, Error> {
+    let store = turn.yard.store();
+    let submitted = branchyard_support::best_effort(
+        "read the journal of a turn that broke",
+        store.backend().steps(&fence.branch, fence.turn),
+    )
+    .is_some_and(|steps| steps.iter().any(|s| s.step == STEP_SUBMIT));
+    if submitted {
+        let settled = branchyard_support::best_effort(
+            "settle a turn its engine could not record",
+            crate::recover::unrecorded(turn.yard, fence, &error),
+        );
+        return match settled.flatten() {
+            Some(done)
+                if !matches!(
+                    done.status,
+                    BranchStatus::Interrupted | BranchStatus::Failed { .. }
+                ) =>
+            {
+                Ok(Branch {
+                    yard: turn.yard.clone(),
+                    info: store.read(&fence.branch)?.info,
+                })
+            }
+            _ => Err(error),
+        };
+    }
+    record.info.status = BranchStatus::Failed {
+        reason: error.to_string(),
+    };
+    record.retry = Some(crate::checkpoint::asked_text(turn.prompt).to_owned());
+    branchyard_support::best_effort(
+        "record why the turn failed",
+        store
+            .backend()
+            .finish(fence, Some(&Ending::settled(&record))),
+    );
+    Err(error)
 }
 
 /// Journal a step whose intent and outcome are recorded together, after

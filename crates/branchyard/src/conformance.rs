@@ -17,7 +17,7 @@ use crate::memory::store::{
 use crate::memory::{EventRef, MemoryKind, NewObservation, ObservationKind, Visibility};
 use crate::models::UsageBackend;
 use crate::state::{
-    Acquired, Backend, Begun, Fence, Owner, PoolBackend, PortBackend, ProcessRow, Record,
+    Acquired, Backend, Begun, Ending, Fence, Owner, PoolBackend, PortBackend, ProcessRow, Record,
     SandboxBackend, SandboxKind, SandboxRow, SlotRow, SlotState,
 };
 use crate::storage::StorageBackend;
@@ -371,7 +371,7 @@ pub(crate) fn fencing(s: Opened) {
                 host: "h".into(),
             },
         ),
-        store.finish(&first, Some(&record("b")), None),
+        store.finish(&first, Some(&Ending::settled(&record("b")))),
     ] {
         assert!(
             matches!(&refused, Err(Error::Fenced(why)) if why.contains("superseded")),
@@ -380,7 +380,7 @@ pub(crate) fn fencing(s: Opened) {
     }
     assert_eq!(store.append("b", &event(3), Some(&second)).unwrap(), 2);
     store
-        .finish(&second, Some(&record("b")), Some(&event(4)))
+        .finish(&second, Some(&Ending::settled(&record("b"))))
         .unwrap();
     assert!(matches!(
         store.renew(&second, TTL),
@@ -402,7 +402,7 @@ pub(crate) fn expiry(s: Opened) {
     assert!(row.stale(now_ms()).unwrap().contains("expired"));
     store.set_deadline(&fence, Some(99)).unwrap();
     assert_eq!(store.leases().unwrap()[0].deadline_ms, Some(99));
-    store.finish(&fence, None, None).unwrap();
+    store.finish(&fence, None).unwrap();
     let next = granted(store.acquire(&record("b"), &owner("b"), TTL).unwrap());
     assert_eq!((next.generation, next.turn), (2, 2));
     assert_eq!(store.leases().unwrap()[0].deadline_ms, None);
@@ -475,7 +475,7 @@ pub(crate) fn cancels(s: Opened) {
         store.cancel_requested(&fence).unwrap().as_deref(),
         Some("first")
     );
-    store.finish(&fence, None, None).unwrap();
+    store.finish(&fence, None).unwrap();
     let next = granted(store.acquire(&record("b"), &owner("a"), TTL).unwrap());
     assert_eq!(store.cancel_requested(&next).unwrap(), None);
 }
@@ -558,7 +558,7 @@ pub(crate) fn steers(s: Opened) {
     assert_eq!(store.pending_steers(&taken).unwrap().len(), 1);
 
     // Bound to its turn: the next turn does not see it.
-    store.finish(&taken, None, None).unwrap();
+    store.finish(&taken, None).unwrap();
     let next = granted(store.acquire(&record("b"), &owner("a"), TTL).unwrap());
     assert!(store.pending_steers(&next).unwrap().is_empty());
     let fourth = store
@@ -574,7 +574,7 @@ pub(crate) fn steers(s: Opened) {
             .collect::<Vec<_>>(),
         [fourth]
     );
-    store.finish(&next, None, None).unwrap();
+    store.finish(&next, None).unwrap();
     store.delete("b").unwrap();
     assert_eq!(store.steer("b", fourth).unwrap(), None);
 }
@@ -732,7 +732,7 @@ pub(crate) fn messages(s: Opened) {
     assert_eq!((row.id, row.message_delivered), (second, true));
     assert_eq!(store.settle_steer(&fence, second, &refused).unwrap(), None);
     assert!(delivered(one.id));
-    store.finish(&fence, None, None).unwrap();
+    store.finish(&fence, None).unwrap();
 
     // A waiter for an answer counts until its deadline or the answer.
     let question = note("asker", "parent", crate::MessageKind::Question);
@@ -1099,16 +1099,15 @@ pub(crate) fn events(s: Opened) {
     let fence = granted(store.acquire(&record("c"), &owner("o"), TTL).unwrap());
     let mut done = record("c");
     done.info.status = BranchStatus::Ready;
-    let last = RecordedEvent {
-        at_ms: 9,
-        activity: Activity::Status(BranchStatus::Ready),
-    };
-    store.finish(&fence, Some(&done), Some(&last)).unwrap();
+    store.finish(&fence, Some(&Ending::settled(&done))).unwrap();
     assert_eq!(
         store.read("c").unwrap().unwrap().info.status,
         BranchStatus::Ready
     );
-    assert_eq!(store.events_since("c", 0, 10).unwrap()[0].1, last);
+    assert_eq!(
+        store.events_since("c", 0, 10).unwrap()[0].1.activity,
+        Activity::Status(BranchStatus::Ready)
+    );
     assert!(store.leases().unwrap().is_empty());
 }
 
@@ -1225,9 +1224,7 @@ pub(crate) fn contend(s: &Opened, handles: Vec<Arc<dyn Backend>>) {
                 }
                 let mut done = record(&name);
                 done.info.status = BranchStatus::Ready;
-                store
-                    .finish(&fence, Some(&done), Some(&event(each)))
-                    .unwrap();
+                store.finish(&fence, Some(&Ending::settled(&done))).unwrap();
             })
         })
         .collect();
@@ -1245,12 +1242,15 @@ pub(crate) fn contend(s: &Opened, handles: Vec<Arc<dyn Backend>>) {
     assert_eq!(s.backend.head().unwrap(), total);
     for i in 0..engines {
         let name = format!("c{i}");
-        let at: Vec<u64> = feed
-            .iter()
-            .filter(|f| f.branch == name)
-            .map(|f| f.event.at_ms)
-            .collect();
-        assert_eq!(at, (1..=each).collect::<Vec<_>>(), "{name}'s order");
+        let events: Vec<_> = feed.iter().filter(|f| f.branch == name).collect();
+        let (last, appended) = events.split_last().unwrap();
+        let at: Vec<u64> = appended.iter().map(|f| f.event.at_ms).collect();
+        assert_eq!(at, (1..each).collect::<Vec<_>>(), "{name}'s order");
+        assert_eq!(
+            last.event.activity,
+            Activity::Status(BranchStatus::Ready),
+            "{name}'s end is last"
+        );
         assert_eq!(s.backend.event_count(&name).unwrap(), each);
     }
     assert!(s.backend.leases().unwrap().is_empty());
@@ -1278,7 +1278,7 @@ pub(crate) fn races(s: Opened) {
                                 .acquire(&record(&name), &owner(&format!("o{i}")), TTL)
                                 .unwrap(),
                         );
-                        store.finish(&fence, None, None).unwrap();
+                        store.finish(&fence, None).unwrap();
                     }
                     start.wait();
                     let acquired = matches!(
@@ -1440,7 +1440,8 @@ pub(crate) fn handoffs(s: Opened) {
     assert!(!s.backend.message(message.id).unwrap().unwrap().delivered);
     let mut completed = recipient.clone();
     completed.info.turns = lease.turn.try_into().unwrap();
-    s.backend.finish(&lease, Some(&completed), None).unwrap();
+    let as_it_was = Ending::changed(&completed, &completed.info.status);
+    s.backend.finish(&lease, Some(&as_it_was)).unwrap();
     let next = granted(
         s.backend
             .acquire(&completed, &owner("consumer-next"), TTL)
@@ -1541,7 +1542,7 @@ pub(crate) fn handoff_fencing(s: Opened) {
     );
     assert!(s.backend.commit_handoff(&commit).is_err());
     unchanged();
-    s.backend.finish(&lease, None, None).unwrap();
+    s.backend.finish(&lease, None).unwrap();
     s.backend.append("producer", &event(2), None).unwrap();
     assert!(s.backend.commit_handoff(&commit).is_err());
     unchanged();
@@ -4065,7 +4066,7 @@ pub(crate) fn artifact_capture(s: Opened) {
         s.storage.capture_artifacts(&fence, &digest, &artifacts),
         Err(Error::Fenced(_))
     ));
-    s.backend.finish(&taken, None, None).unwrap();
+    s.backend.finish(&taken, None).unwrap();
     s.backend.delete(&fence.branch).unwrap();
     s.backend.write(&producer, None).unwrap();
     let replaced = granted(
