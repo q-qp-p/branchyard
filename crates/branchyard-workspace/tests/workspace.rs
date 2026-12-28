@@ -646,10 +646,7 @@ fn an_abandoned_check_kills_its_process_group() {
     assert!(started.elapsed() < Duration::from_secs(10));
     // The background sleep, in the check's group, was killed too.
     let background = fs::read_to_string(&pid).unwrap();
-    let proc = PathBuf::from("/proc").join(background.trim());
-    wait::until("the check's background sleep to be killed", || {
-        !proc.exists() || fs::read_to_string(proc.join("stat")).is_ok_and(|s| s.contains(") Z "))
-    });
+    wait::gone(background.trim().parse::<u32>().unwrap());
     drop(merged);
     fs::remove_file(&pid).unwrap();
     fixture.assert_no_integration_worktrees();

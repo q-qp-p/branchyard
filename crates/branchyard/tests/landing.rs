@@ -1016,7 +1016,7 @@ fn three_sibling_conflict_with_shared_other_file_lands_without_false_scope_rejec
             ..landing(
                 held(
                     &go,
-                    "echo a > a.txt && sed -i '1s/L1/A1/' other.txt && printf 'from-a\\n' > shared.txt",
+                    "echo a > a.txt && sed '1s/L1/A1/' other.txt > t && mv t other.txt && printf 'from-a\\n' > shared.txt",
                 ),
                 "a",
             )
@@ -1026,7 +1026,10 @@ fn three_sibling_conflict_with_shared_other_file_lands_without_false_scope_rejec
         .spawn(Spawn {
             owns: vec!["b.txt".into(), "other.txt".into()],
             ..landing(
-                held(&go, "echo b > b.txt && sed -i '10s/L10/B10/' other.txt"),
+                held(
+                    &go,
+                    "echo b > b.txt && sed '10s/L10/B10/' other.txt > t && mv t other.txt",
+                ),
                 "b",
             )
         })

@@ -2158,11 +2158,20 @@ mod tests {
         );
         // A process left running outside the shell's group holds standard
         // error open; the result still comes once the shell exits.
+        // Python, since macOS has no `setsid` command.
         let pid_file = dir.join("leftover.pid");
+        let leave = dir.join("leave.py");
+        fs::write(
+            &leave,
+            "import os, sys, time\nos.setsid()\n\
+             open(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(30)\n",
+        )
+        .unwrap();
         let began = Instant::now();
         let changed = shell_env(
             &format!(
-                "setsid sh -c 'echo $$ > {}; exec sleep 30' & export BY_UNIT_LEFT=1",
+                "python3 '{}' '{}' & export BY_UNIT_LEFT=1",
+                leave.display(),
                 pid_file.display()
             ),
             dir,

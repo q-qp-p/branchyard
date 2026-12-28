@@ -962,6 +962,9 @@ fn a_microsandbox_sandbox_left_by_a_stopped_engine_is_reported_when_it_cannot_be
     assert!(yard.recover().unwrap().is_empty());
 }
 
+/// Linux: elsewhere the marker is not searched for (docs/durability.md, "Not
+/// guaranteed"), so there is nothing to find it by.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_harness_started_just_before_its_engine_stopped_is_found_by_its_marker() {
     let f = Fixture::new();
@@ -982,13 +985,9 @@ fn a_harness_started_just_before_its_engine_stopped_is_found_by_its_marker() {
     let (agent, sleeper) = (pids[0], pids[1]);
     child.kill().unwrap();
     child.wait().unwrap();
-    // On Linux the harness dies with its engine; what it started in its
-    // group does not.
-    if cfg!(target_os = "linux") {
-        wait::until("the harness to die with its engine", || !running(agent));
-    } else {
-        assert!(running(agent));
-    }
+    // The harness dies with its engine; what it started in its group does
+    // not.
+    wait::until("the harness to die with its engine", || !running(agent));
     assert!(running(sleeper));
     // Leave the journal as an engine that stopped between spawning the
     // harness and recording it would have: the start's intent and nothing
@@ -1014,10 +1013,7 @@ fn a_harness_started_just_before_its_engine_stopped_is_found_by_its_marker() {
         reason.contains("before the prompt was submitted"),
         "{reason}"
     );
-    assert!(
-        killed.contains(&sleeper) && (cfg!(target_os = "linux") || killed.contains(&agent)),
-        "{killed:?}"
-    );
+    assert!(killed.contains(&sleeper), "{killed:?}");
     wait::until("the unrecorded harness to die", || {
         !running(agent) && !running(sleeper)
     });

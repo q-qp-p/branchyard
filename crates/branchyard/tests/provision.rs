@@ -233,7 +233,7 @@ fn the_harness_sees_its_provisioned_home_and_the_secret_stays_there() {
     let f = Fixture::new();
     let branch = f
         .task(
-            "SH stat -c '%a %n' \"$HOME/.codex/auth.json\"\n\
+            "SH echo $(ls -l \"$HOME/.codex/auth.json\" | cut -c1-10)\n\
              SH cat \"$HOME/.codex/config.toml\"\n\
              SH test \"$CODEX_HOME\" = \"$HOME/.codex\" && echo codex-home-ok",
         )
@@ -245,7 +245,7 @@ fn the_harness_sees_its_provisioned_home_and_the_secret_stays_there() {
     let events = branch.events().unwrap();
     assert_eq!(branch.info().status, BranchStatus::NoChanges, "{events:?}");
     let said = text(&events);
-    assert!(said.contains("600 "), "{said}");
+    assert!(said.contains("-rw-------"), "{said}");
     assert!(said.contains("model_reasoning_effort = \"high\""), "{said}");
     assert!(said.contains("model = \"gpt-5.5-codex\""), "{said}");
     assert!(said.contains("codex-home-ok"), "{said}");
@@ -364,7 +364,7 @@ fn claude_code_acp_gets_its_key_model_and_mcp_server() {
              SH test -z \"$ANTHROPIC_API_KEY\" && echo key-not-in-env\n\
              SH test -z \"$BY_TEST_ANTHROPIC_KEY\" && echo source-not-in-env\n\
              SH grep -c apiKeyHelper \"$HOME/.claude/settings.json\"\n\
-             SH stat -c 'key-file %a' \"$HOME/.branchyard/credentials/anthropic-api-key\"",
+             SH echo key-file $(ls -l \"$HOME/.branchyard/credentials/anthropic-api-key\" | cut -c1-10)",
         )
         .options(TaskOptions {
             harness: Some("claude-code-acp".into()),
@@ -389,7 +389,7 @@ fn claude_code_acp_gets_its_key_model_and_mcp_server() {
     // Nor is the variable it was read from, which the harness would
     // otherwise inherit.
     assert!(said.contains("source-not-in-env"), "{said}");
-    assert!(said.contains("key-file 600"), "{said}");
+    assert!(said.contains("key-file -rw-------"), "{said}");
     assert!(!said.contains("0123456789abcdefghij"), "{said}");
     // The activity says how the key was delivered, and that no tool
     // command inherits it.
@@ -422,7 +422,7 @@ fn claude_code_gets_gcloud_adc_and_runs_beside_a_project_it_cannot_use() {
     std::env::set_var("BY_TEST_GEMINI_PROJECT", "gemini-project");
     let branch = f
         .task(
-            "SH stat -c 'adc %a' \"$GOOGLE_APPLICATION_CREDENTIALS\"\n\
+            "SH echo adc $(ls -l \"$GOOGLE_APPLICATION_CREDENTIALS\" | cut -c1-10)\n\
              SH test \"$GOOGLE_APPLICATION_CREDENTIALS\" = \
              \"$HOME/.config/gcloud/application_default_credentials.json\" && echo adc-in-home",
         )
@@ -445,7 +445,7 @@ fn claude_code_gets_gcloud_adc_and_runs_beside_a_project_it_cannot_use() {
     let events = branch.events().unwrap();
     assert_eq!(branch.info().status, BranchStatus::NoChanges, "{events:?}");
     let said = text(&events);
-    assert!(said.contains("adc 600"), "{said}");
+    assert!(said.contains("adc -rw-------"), "{said}");
     assert!(said.contains("adc-in-home"), "{said}");
     let (auth, env, secrets, unused) = events
         .iter()

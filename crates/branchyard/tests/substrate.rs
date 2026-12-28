@@ -211,7 +211,7 @@ fn a_provisioned_home_goes_into_the_actor_and_comes_back() {
     std::env::set_var("BY_TEST_SUBSTRATE_OPENAI", secret);
     let branch = f
         .task(
-            "SH stat -c '%a' \"$HOME/.codex/auth.json\"\n\
+            "SH echo $(ls -l \"$HOME/.codex/auth.json\" | cut -c1-10)\n\
              SH cat \"$HOME/.codex/config.toml\"\n\
              SH echo \"codex-home=$CODEX_HOME\"",
         )
@@ -232,7 +232,7 @@ fn a_provisioned_home_goes_into_the_actor_and_comes_back() {
         .unwrap();
     let events = branch.events().unwrap();
     let said = text(&events);
-    assert!(said.contains("600"), "{said}");
+    assert!(said.contains("-rw-------"), "{said}");
     assert!(said.contains("model_reasoning_effort = \"low\""), "{said}");
     assert!(
         said.contains(&format!("codex-home={}/.codex", substrate.home)),
@@ -340,7 +340,7 @@ fn a_local_branch_forks_into_an_actor_with_its_secrets() {
     );
     let fork = parent
         .fork(
-            "SH stat -c '%a' \"$HOME/.codex/auth.json\"",
+            "SH echo $(ls -l \"$HOME/.codex/auth.json\" | cut -c1-10)",
             true,
             TaskOptions {
                 harness: Some("codex-acp".into()),
@@ -357,7 +357,7 @@ fn a_local_branch_forks_into_an_actor_with_its_secrets() {
             },
         )
         .unwrap();
-    assert!(text(&fork.events().unwrap()).contains("600"));
+    assert!(text(&fork.events().unwrap()).contains("-rw-------"));
     assert!(fake.actor_names().is_empty());
 }
 

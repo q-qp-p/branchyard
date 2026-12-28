@@ -510,7 +510,7 @@ fn a_provisioned_home_goes_to_the_machine_and_comes_back_private() {
     std::env::set_var("BY_TEST_RECIPE_OPENAI", secret);
     let branch = f
         .task(
-            "SH stat -c '%a' \"$HOME/.codex/auth.json\"\n\
+            "SH echo $(ls -l \"$HOME/.codex/auth.json\" | cut -c1-10)\n\
              SH cat \"$HOME/.codex/config.toml\"\n\
              SH echo \"codex-home=$CODEX_HOME\"",
         )
@@ -529,7 +529,7 @@ fn a_provisioned_home_goes_to_the_machine_and_comes_back_private() {
         .unwrap();
     let events = branch.events().unwrap();
     let said = text(&events);
-    assert!(said.contains("600"), "{said}");
+    assert!(said.contains("-rw-------"), "{said}");
     assert!(said.contains("model_reasoning_effort = \"low\""), "{said}");
     assert!(
         said.contains(&format!("codex-home={}/.codex", recipe.home)),

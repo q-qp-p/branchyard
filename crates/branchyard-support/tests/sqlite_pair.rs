@@ -180,14 +180,12 @@ fn names(dir: &Scratch) -> Vec<String> {
 
 #[cfg(unix)]
 fn fifo(path: &Path) {
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
+    // The command: rustix has no `mknodat` on macOS.
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(path)
+        .status();
+    assert!(made.unwrap().success(), "mkfifo {}", path.display());
 }
 
 /// `count` links in a row ending at `target`; returns the first link.

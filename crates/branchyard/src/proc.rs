@@ -6,7 +6,7 @@
 //! On Linux the start time is `/proc/<pid>/stat`'s `starttime` (clock ticks
 //! since boot) and the boot is `/proc/sys/kernel/random/boot_id`. Elsewhere
 //! it is `ps -o lstart=` (one-second resolution) and `sysctl -n
-//! kern.boottime`.
+//! kern.bootsessionuuid`.
 
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -26,6 +26,9 @@ pub(crate) fn host() -> &'static str {
             .unwrap_or_default();
         let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .ok()
+            // macOS: `kern.boottime` moves when the clock is set, and would
+            // read as another boot.
+            .or_else(|| output("sysctl", &["-n", "kern.bootsessionuuid"]))
             .or_else(|| output("sysctl", &["-n", "kern.boottime"]))
             .unwrap_or_default();
         format!("{}/{}", name.trim(), boot.trim())
@@ -260,12 +263,26 @@ fn members(pgid: u32, start: &str) -> Vec<u32> {
     pids
 }
 
+/// Without `/proc`, start times are to the second and as text, so whether a
+/// process is as old as the group is not known. While its leader lives the
+/// group is the one recorded, and all of it is named; after that, nothing.
 #[cfg(not(target_os = "linux"))]
 fn members(pgid: u32, start: &str) -> Vec<u32> {
-    match alive(pgid, start) {
-        true => vec![pgid],
-        false => Vec::new(),
+    if !alive(pgid, start) {
+        return Vec::new();
     }
+    let listed = output("ps", &["-A", "-o", "pid=,pgid=,stat="]).unwrap_or_default();
+    let mut pids: Vec<u32> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let group: u32 = fields.next()?.parse().ok()?;
+            (group == pgid && !fields.next()?.starts_with('Z')).then_some(pid)
+        })
+        .collect();
+    pids.sort_unstable();
+    pids
 }
 
 #[cfg(test)]

@@ -179,6 +179,10 @@ impl Trial {
             ("user.name", "Test"),
             ("user.email", "test@localhost"),
             ("commit.gpgsign", "false"),
+            // Newer git leaves this running behind a commit, where it takes
+            // files away while a trial copies or counts them.
+            ("maintenance.autoDetach", "false"),
+            ("gc.autoDetach", "false"),
         ] {
             trial.git(&["config", key, value]);
         }
@@ -807,7 +811,7 @@ fn sweep_twice(
     first: impl Fn(usize) -> Fault + Sync,
     second: impl Fn(usize) -> Fault + Sync,
 ) {
-    let what = format!("{act:?} {:?} then {:?}", first(0), second(0));
+    let what = format!("{act:?} {:?} then {:?}", first(1), second(1));
     let twice = AtomicUsize::new(0);
     sweep(&what, least, |n| {
         let mut left = Vec::new();
@@ -1072,12 +1076,28 @@ fn a_plan_is_decided_once() {
     }
 }
 
-#[test]
-fn a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit() {
-    for (act, least) in [(Act::Approve, 10), (Act::Replan, 10), (Act::Reject, 3)] {
+mod a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit {
+    use super::*;
+
+    fn at_every_commit(act: Act, least: usize) {
         for mode in ["before", "after", "fail", "fail-from"] {
             sweep_faults(act, least, |n| Fault::Commit(mode, n));
         }
+    }
+
+    #[test]
+    fn approved() {
+        at_every_commit(Act::Approve, 10);
+    }
+
+    #[test]
+    fn planned_again() {
+        at_every_commit(Act::Replan, 10);
+    }
+
+    #[test]
+    fn rejected() {
+        at_every_commit(Act::Reject, 3);
     }
 }
 
@@ -1088,26 +1108,65 @@ fn a_planning_turn_survives_a_crash_at_every_commit() {
     }
 }
 
-#[test]
-fn a_turn_survives_a_crash_and_then_one_in_its_recovery() {
-    for second in ["before", "after"] {
+/// A turn dies after each of its commits, and its recovery at, or with a
+/// failed write in, each of its own. Every third commit of the turn is a test
+/// of its own: all of them in one outlast a slow runner's limit for a test.
+mod a_turn_survives_a_crash_and_then_one_in_its_recovery {
+    use super::*;
+
+    fn third(part: usize, second: &'static str) {
         sweep_twice(
             Act::Run,
-            20,
-            |n| Fault::Commit("after", n),
+            7,
+            |n| Fault::Commit("after", 3 * (n - 1) + part),
             |m| Fault::Commit(second, m),
         );
     }
-}
 
-#[test]
-fn a_turn_survives_a_crash_and_then_a_failed_write_in_its_recovery() {
-    sweep_twice(
-        Act::Run,
-        20,
-        |n| Fault::Commit("after", n),
-        |m| Fault::Commit("fail", m),
-    );
+    #[test]
+    fn before_first() {
+        third(1, "before");
+    }
+
+    #[test]
+    fn before_second() {
+        third(2, "before");
+    }
+
+    #[test]
+    fn before_third() {
+        third(3, "before");
+    }
+
+    #[test]
+    fn after_first() {
+        third(1, "after");
+    }
+
+    #[test]
+    fn after_second() {
+        third(2, "after");
+    }
+
+    #[test]
+    fn after_third() {
+        third(3, "after");
+    }
+
+    #[test]
+    fn failed_write_first() {
+        third(1, "fail");
+    }
+
+    #[test]
+    fn failed_write_second() {
+        third(2, "fail");
+    }
+
+    #[test]
+    fn failed_write_third() {
+        third(3, "fail");
+    }
 }
 
 #[test]

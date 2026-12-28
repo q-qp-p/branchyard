@@ -294,7 +294,7 @@ mod platform {
     use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     /// APFS `clonefile` through `cp -c`, as Orca does, only when the source
     /// and the target's directory are on one device: across volumes `cp

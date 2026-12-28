@@ -184,11 +184,9 @@ const PREAMBLE_CLOSE: &str = "</branchyard-instructions>";
 
 /// Record what the process list shows of this process, and exit.
 fn record_launch(file: &str) {
-    let cmdline = std::fs::read("/proc/self/cmdline").unwrap_or_default();
-    let cmdline: Vec<String> = cmdline
-        .split(|b| *b == 0)
+    let cmdline: Vec<String> = std::env::args_os()
         .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .map(|part| part.to_string_lossy().into_owned())
         .collect();
     let mut env: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())

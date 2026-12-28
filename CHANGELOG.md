@@ -13,6 +13,7 @@
 - After a power cut a branch's commits, its worktree and the branch it was merged to are all there. git left them to the operating system, so a merge could leave `main` empty. Files of a worktree that had not reached the disk are written again.
 - `by send --retry` works on a turn that failed before its harness had the prompt, such as one whose container could not be made.
 - A recovery that a full disk interrupts is made again the next time, instead of ending the branch `failed`.
+- On macOS, setting the clock no longer makes recovery take the machine for restarted and leave a dead engine's harness running, and recovery names every process of the group it kills, not only the first.
 - `by run` starts 52 `git` processes however many branches there are. It started one more for each branch: 61 with ten.
 - Refuse a request whose body length another recipient could read differently: a `Content-Length` or `Transfer-Encoding` padded with a no-break space or another Unicode blank, `chunked` with a parameter, and `Transfer-Encoding` in HTTP/1.0.
 - Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.
