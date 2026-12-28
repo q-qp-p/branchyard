@@ -108,7 +108,13 @@ fn civil_at(ms: u64) -> DateTime {
 
 /// Milliseconds since the epoch of the UTC civil time `at`; `None` before it.
 fn ms_of(at: DateTime) -> Option<u64> {
-    u64::try_from(at.duration_since(epoch()).as_millis()).ok()
+    // `as_millis` cuts toward zero, so the last millisecond before the epoch
+    // would count as the epoch.
+    let since = at.duration_since(epoch());
+    match since.is_negative() {
+        true => None,
+        false => u64::try_from(since.as_millis()).ok(),
+    }
 }
 
 /// `2026-09-26T12:34:56.789Z`: UTC, always three fractional digits.
@@ -138,11 +144,39 @@ pub fn http_date(ms: u64) -> String {
         .to_string()
 }
 
+/// Whether `text` is laid out as RFC 3339 has it: `2026-09-30T12:34:56`, an
+/// optional `.` and digits, then `Z` or `+hh:mm`. `jiff` reads ISO 8601, which
+/// also has `+0530`, a decimal comma and offsets with seconds.
+fn laid_out_as_rfc3339(text: &[u8]) -> bool {
+    let like = |text: &[u8], pattern: &[u8]| {
+        text.len() == pattern.len()
+            && text.iter().zip(pattern).all(|(b, p)| match p {
+                b'0' => b.is_ascii_digit(),
+                p => b.eq_ignore_ascii_case(p),
+            })
+    };
+    let Some((seconds, rest)) = text.split_at_checked(19) else {
+        return false;
+    };
+    let zone = match rest.strip_prefix(b".") {
+        Some(fraction) => match fraction.iter().position(|b| !b.is_ascii_digit()) {
+            Some(end) if end > 0 => &fraction[end..],
+            _ => return false,
+        },
+        None => rest,
+    };
+    like(seconds, b"0000-00-00T00:00:00")
+        && [&b"Z"[..], b"+00:00", b"-00:00"]
+            .iter()
+            .any(|pattern| like(zone, pattern))
+}
+
 /// Milliseconds since the epoch of an RFC 3339 time: `Z` or a `+hh:mm`
 /// offset, whole or fractional seconds (cut to milliseconds).
 ///
-/// Anything else is an error: a missing offset, a month 13, an hour 24, a
-/// bracketed time zone, text after the time, or a time before 1970.
+/// Anything else is an error: a missing offset, one without its colon
+/// (`+0530`), a decimal comma, a month 13, an hour 24, a bracketed time zone,
+/// text after the time, or a time before 1970.
 pub fn parse_rfc3339(text: &str) -> Result<u64, TimeError> {
     let text = text.trim();
     let invalid = |why: &str| TimeError::new(format!("{text:?} is not an RFC 3339 time ({why})"));
@@ -151,6 +185,11 @@ pub fn parse_rfc3339(text: &str) -> Result<u64, TimeError> {
     }
     if text.contains('[') {
         return Err(invalid("it names a time zone; only an offset is allowed"));
+    }
+    if !laid_out_as_rfc3339(text.as_bytes()) {
+        return Err(invalid(
+            "expected 2026-09-30T12:34:56, a fraction if any, then Z or +hh:mm",
+        ));
     }
     let pieces = Pieces::parse(text).map_err(|e| invalid(&e.to_string()))?;
     let time = pieces.time().ok_or_else(|| invalid("it has no time"))?;
@@ -193,7 +232,8 @@ pub fn period_starts(now_ms: u64) -> (u64, u64) {
 }
 
 /// A duration from `500ms`, `30s`, `5m`, `2h`, `7d`, or a bare number of
-/// seconds; the number may have a fraction (`1.5h`).
+/// seconds; the number may have a fraction (`1.5h`), and the duration is the
+/// nearest whole millisecond.
 pub fn parse_duration(text: &str) -> Result<Duration, TimeError> {
     let invalid = || TimeError::new(format!("{text:?} is not a duration such as 30s, 5m or 7d"));
     let t = text.trim();
@@ -213,7 +253,8 @@ pub fn parse_duration(text: &str) -> Result<Duration, TimeError> {
     if !(ms.is_finite() && ms >= 0.0) {
         return Err(TimeError::new(format!("{text:?} is not a duration")));
     }
-    Ok(Duration::from_millis(ms as u64))
+    // Rounded: 1.001 seconds is 1000.9999999999999 in floating point.
+    Ok(Duration::from_millis(ms.round() as u64))
 }
 
 /// `30s`, `15m`, `8h` or `7d`: the largest unit that divides `d` into whole

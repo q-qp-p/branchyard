@@ -12,6 +12,7 @@
 - Refuse a request whose body length another recipient could read differently: a `Content-Length` or `Transfer-Encoding` padded with a no-break space or another Unicode blank, `chunked` with a parameter, and `Transfer-Encoding` in HTTP/1.0.
 - Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.
 - List worktrees when one of them, made outside Branchyard, is at a path that is not UTF-8. Listing the branches' workspaces, and merging into a branch, used to fail.
+- Read RFC 3339 times as documented: an offset without its colon (`+0530`), a decimal comma and the last instant before 1970 are errors. `4.35m` and other fractional durations are no longer a millisecond short.
 
 ## 0.10.0 - 2026-12-18
 
