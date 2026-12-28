@@ -627,9 +627,15 @@ class Workflow(unittest.TestCase):
             "--no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . "
             "--failure-mode all --profile ci "
             "-E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) "
-            "& kind(lib)' --lcov --output-path unit.lcov",
+            "& kind(lib) & not test(/^fault_sweep::/)' --lcov --output-path unit.lcov",
             unit,
         )
+        # The fault sweeps run the whole engine, so they are not unit coverage; no job that runs
+        # the engine's tests may leave them out.
+        for job in ("test-engine", "postgres", "coverage-shard"):
+            runs = [line for line in job_text(job).splitlines() if "nextest" in line and "--partition" in line]
+            self.assertTrue(runs, job)
+            self.assertFalse([line for line in runs if "fault_sweep" in line or "kind(" in line], job)
         join = job_text("coverage")
         self.assertIn("needs: [coverage-shard, coverage-unit]", join)
         self.assertIn("if: ${{ !cancelled() }}", join)
