@@ -126,6 +126,33 @@ fn sh(script: &str, timeout: Duration) -> Check {
     }
 }
 
+/// A file system name need not be UTF-8, and git lists it as it is. One such
+/// worktree, which Branchyard did not make, used to fail every listing, and
+/// with it every operation that asks where a branch is checked out.
+#[cfg(target_os = "linux")] // Not every file system takes the name (APFS does not).
+#[test]
+fn a_worktree_at_a_path_that_is_not_utf8_does_not_hide_the_others() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let fixture = Fixture::new();
+    let kid = fixture.workspace("kid");
+    let odd = fixture.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    let added = Command::new("git")
+        .current_dir(fixture.root())
+        .args(["worktree", "add", "-q", "-b", "theirs"])
+        .arg(&odd)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let listed: Vec<PathBuf> = fixture
+        .repo
+        .workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.path)
+        .collect();
+    assert_eq!(listed, [kid.path]);
+}
+
 #[test]
 fn branch_names_are_validated() {
     let fixture = Fixture::new();

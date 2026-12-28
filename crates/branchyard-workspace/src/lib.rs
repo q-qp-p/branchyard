@@ -38,6 +38,7 @@ pub mod include;
 mod integrate;
 pub mod materialize;
 mod repo;
+mod worktree_list;
 
 pub use branch::{BranchName, InvalidBranchName, BRANCH_PREFIX};
 pub use check::{Check, OUTPUT_TAIL_BYTES};
