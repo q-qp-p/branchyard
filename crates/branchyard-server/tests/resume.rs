@@ -57,6 +57,24 @@ fn prompts(client: &Client, branch: &str) -> Vec<String> {
         .collect()
 }
 
+/// Wait until `branch`'s turn has made `file`, and its session is recorded.
+/// Cut off before that, the next turn is given every earlier prompt again,
+/// and the fake agent runs what they say as well.
+fn working(client: &Client, branch: &str, file: &Path) {
+    wait::until(&format!("{branch} to work, its session recorded"), || {
+        let log = client.repo("app").events(branch, 0);
+        file.exists()
+            && log.is_ok_and(|log| {
+                log.events.iter().any(|event| {
+                    matches!(
+                        &event.activity,
+                        Activity::Harness(branchyard::Event::SessionStarted { .. })
+                    )
+                })
+            })
+    });
+}
+
 /// A shell prompt that appends a line to `kept.txt`, then runs until the
 /// file `mark` is there.
 fn works_until(mark: &Path) -> String {
@@ -145,7 +163,7 @@ fn a_killed_servers_send_is_gone_on_with() {
         .send("b", &send(&works_until(&mark)), &new_key())
         .unwrap();
     let kept = f.root.join(".branchyard/worktrees/b/kept.txt");
-    wait::until("the send's turn to work", || kept.exists());
+    working(&client, "b", &kept);
     first.kill();
     std::fs::write(&mark, "").unwrap();
 
@@ -364,13 +382,15 @@ fn a_fork_is_continued_or_made() {
     let repo = client.repo("app");
     let cut = repo.fork("source", &request, &new_key()).unwrap();
     let kept = f.root.join(".branchyard/worktrees/cut/kept.txt");
-    wait::until("the fork to work", || kept.exists());
+    working(&client, "cut", &kept);
     second.kill();
     std::fs::write(&mark, "").unwrap();
     let (_third, client) = serve(&f, &[]);
     succeeded(&client, &cut);
-    assert_eq!(prompts(&client, "cut").len(), 2);
-    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "here\nhere\n");
+    let asked = prompts(&client, "cut");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let ran = std::fs::read_to_string(&kept).unwrap();
+    assert_eq!(ran, "here\nhere\n", "{asked:?}");
 }
 
 /// A stand-in for Claude Code, which forks sessions: it logs its arguments,
@@ -519,7 +539,7 @@ fn a_resumed_lead_is_told_of_its_child_which_is_not_run_again() {
     };
     let repo = client.repo("app");
     let lead = repo.submit_task(&request, &new_key()).unwrap();
-    wait::until("the child to work", || ran.exists());
+    working(&client, "lead", &ran);
     assert_eq!(repo.branch("lead").unwrap().status, BranchStatus::Running);
     first.kill();
 
@@ -600,7 +620,7 @@ fn killed_on_another_host(f: &Fixture, prompt: &str, lease: Duration) -> (Operat
         .submit_task(&request, &new_key())
         .unwrap();
     let kept = f.root.join(".branchyard/worktrees/far/kept.txt");
-    wait::until("the turn to work", || kept.exists());
+    working(&client, "far", &kept);
     first.kill();
     let pid = std::fs::read_to_string(f.dir.join("pid")).unwrap();
 
