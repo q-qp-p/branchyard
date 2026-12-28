@@ -581,7 +581,7 @@ fn token_proxy_key_command_401_refresh_and_untrusted_refusal_work() {
         &fake_aiplex,
         &format!(
             r#"#!/usr/bin/env python3
-import http.server, json, pathlib, sys, urllib.request
+import http.server, json, pathlib, socketserver, sys, urllib.request
 
 pathlib.Path({args_path:?}).write_text(json.dumps(sys.argv[1:]))
 upstream = {upstream_url:?}
@@ -606,7 +606,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):  # HTTPServer's own looks its address up by name: seconds on macOS.
+        socketserver.TCPServer.server_bind(self)
+
+srv = Server(("127.0.0.1", 0), Handler)
 host, port = srv.server_address
 print(f"listening on http://{{host}}:{{port}}", flush=True)
 srv.serve_forever()
@@ -1929,7 +1933,7 @@ token_proxy = { access_point = "." }
         &slow_aiplex,
         &format!(
             r#"#!/usr/bin/env python3
-import http.server, time, urllib.request
+import http.server, socketserver, time, urllib.request
 
 upstream = {:?}
 
@@ -1951,7 +1955,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):  # HTTPServer's own looks its address up by name: seconds on macOS.
+        socketserver.TCPServer.server_bind(self)
+
+srv = Server(("127.0.0.1", 0), H)
 time.sleep(0.12)
 host, port = srv.server_address
 print(f"listening on http://{{host}}:{{port}}", flush=True)

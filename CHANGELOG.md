@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `by send --retry` runs the prompt that was cut off. After a crash early in a second or later turn it ran the branch's first prompt again.
+- A branch whose engine stopped while its worktree was being made can be retried. It ended `failed`, and neither `--retry` nor a new prompt could start it; only `by rm` helped. A checkout cut short is made again instead of being taken for work that deletes files.
+- A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.
+- A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
+- One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
+- `--auto-resume N` with `--remote` on `by run`, `by fan`, `by send` and `by fork` (`auto_resume` on their requests) has another worker go on with the operation when the one running it dies, at most N times. A fan keeps the branches that had ended, and a send is submitted again only when the turn cut off is its own. Without it the operation ends `interrupted`, as before. [What it does for each](docs/server.md#automatic-resume), and what stays with a person: maps, plan decisions and a lead's children.
+- A crash while a plan is approved, rejected or sent back no longer loses the decision or leaves it half made. The decision, its log entry and the turn it starts are written together, and of two decisions on one plan the second is refused.
+- An engine that read a branch just before another merged it or ran a turn on it no longer writes its old copy back over that.
+- After a power cut a branch's commits, its worktree and the branch it was merged to are all there. git left them to the operating system, so a merge could leave `main` empty. Files of a worktree that had not reached the disk are written again.
+- `by send --retry` works on a turn that failed before its harness had the prompt, such as one whose container could not be made.
+- A recovery that a full disk interrupts is made again the next time, instead of ending the branch `failed`.
+- `--stall-after` no longer counts the engine's own time, such as writing to a slow disk before the prompt is sent, as the harness's silence. With `--stall-action interrupt` that could stop a healthy turn.
+- On macOS, setting the clock no longer makes recovery take the machine for restarted and leave a dead engine's harness running, and recovery names every process of the group it kills, not only the first. What a harness leaves running is named by its program, as on Linux, not by its path.
+- `by run` starts 52 `git` processes however many branches there are. It started one more for each branch: 61 with ten.
+- Refuse a request whose body length another recipient could read differently: a `Content-Length` or `Transfer-Encoding` padded with a no-break space or another Unicode blank, `chunked` with a parameter, and `Transfer-Encoding` in HTTP/1.0.
+- Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.
+- List worktrees when one of them, made outside Branchyard, is at a path that is not UTF-8. Listing the branches' workspaces, and merging into a branch, used to fail.
+- Read RFC 3339 times as documented: an offset without its colon (`+0530`), a decimal comma and the last instant before 1970 are errors. `4.35m` and other fractional durations are no longer a millisecond short.
 - Tell the agent when its `--max-minutes` limit is near, so it can finish what it has instead of being cut off mid-edit. The notice comes a fifth of the limit before the end, at most 10 minutes, for limits of 5 minutes or more, on harnesses that take input during a turn.
 - `by judge` can pick an attempt that was stopped at a limit when its check passed on its candidate. It used to score 0 whatever its check said. It ranks on the check alone, so an unfinished patch gains nothing by being small. The router now credits its harness for the pick instead of recording a failure.
 

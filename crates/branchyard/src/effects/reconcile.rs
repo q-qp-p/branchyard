@@ -307,4 +307,27 @@ mod tests {
             "live Turn 2 effect must be recognized as running even when lease.turn (3) != entry.turn (1)"
         );
     }
+
+    /// A name used again is another branch: what the removed one left begun
+    /// is not the new one's running turn, though the turn numbers match.
+    #[test]
+    fn an_effect_of_a_removed_branch_is_not_the_new_ones_running_turn() {
+        let t0 = 1_000_000;
+        let (sqlite, _clock, yard) = fresh_in_memory_yard(t0, 0);
+        let owner = yard.store().owner().clone();
+        assert!(sqlite.reserve("b1", &owner).unwrap());
+        let record = sample_record("b1", BranchStatus::Running, t0, 0, None);
+        let Acquired::Granted(_) = sqlite.acquire(&record, &owner, LEASE_TTL).unwrap() else {
+            panic!("expected a granted lease");
+        };
+        let before = sample_effect("01H00000000000000000000001", "b1", 1, t0 - 1);
+        let own = sample_effect("01H00000000000000000000002", "b1", 1, t0);
+        yard.store().effects().open_effect(&before).unwrap();
+        yard.store().effects().open_effect(&own).unwrap();
+        assert!(!turn_running(&yard.store(), &before).unwrap());
+        assert!(turn_running(&yard.store(), &own).unwrap());
+        orphans(&yard, t0).unwrap();
+        assert_eq!(yard.effect(&before.id).unwrap().state, EffectState::Unknown);
+        assert_eq!(yard.effect(&own.id).unwrap().state, EffectState::Begun);
+    }
 }

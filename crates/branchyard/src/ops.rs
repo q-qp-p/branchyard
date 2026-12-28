@@ -9,12 +9,11 @@ use branchyard_workspace::{Candidate, Check, Commit, DiffStat, IntegrationError,
 use serde_json::json;
 
 use crate::record::Recorder;
-use crate::state::{Begun, Lease, Record, Store, Taken};
+use crate::state::{Begun, Ending, Lease, Record, Store, Taken};
 use crate::{
     git, names, recover, Activity, BranchInfo, BranchStatus, Error, FailedCheck, Merged,
-    RecordedEvent, RemoveOptions, Yard,
+    RemoveOptions, Yard,
 };
-use branchyard_support::time::now_ms;
 
 /// How long a branch's check may run during a merge.
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -48,11 +47,9 @@ pub(crate) fn open_with(
 /// removal, keeping its record. Refused while a turn runs on it.
 pub(crate) fn hold(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
     recover::stale(yard, name)?;
-    let store = yard.store();
-    let record = store.read(name)?;
-    match store.acquire(&record)? {
-        Taken::Granted(lease) => Ok((record, lease)),
-        Taken::Stale => Err(Error::Running(name.to_owned())),
+    match yard.store().hold(name)? {
+        (record, Taken::Granted(lease)) => Ok((record, lease)),
+        (_, Taken::Stale | Taken::Changed) => Err(Error::Running(name.to_owned())),
     }
 }
 
@@ -161,11 +158,7 @@ pub(crate) fn merge(yard: &Yard, name: &str, target: &str) -> Result<Merged, Err
             recorder.record(activity)?;
         }
     }
-    let event = RecordedEvent {
-        at_ms: now_ms(),
-        activity: Activity::Status(record.info.status.clone()),
-    };
-    lease.finish(Some(&record), Some(&event))?;
+    lease.finish(&Ending::settled(&record))?;
     Ok(merged)
 }
 
@@ -207,11 +200,7 @@ pub(crate) fn discard(yard: &Yard, name: &str, reason: &str) -> Result<BranchInf
             recorder.record(activity)?;
         }
     }
-    let event = RecordedEvent {
-        at_ms: now_ms(),
-        activity: Activity::Status(record.info.status.clone()),
-    };
-    lease.finish(Some(&record), Some(&event))?;
+    lease.finish(&Ending::settled(&record))?;
     // What waited for it can never start now.
     crate::graph::settled(yard, name, None);
     Ok(record.info)

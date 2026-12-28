@@ -160,9 +160,9 @@ fn a_granted_turn_gets_packages_an_index_and_a_signed_token() {
     let branch = f
         .task(
             "SH echo url=$ANVIL_GATEWAY_URL\n\
-             SH stat -c 'mode=%a' \"$ANVIL_GATEWAY_TOKEN_FILE\"\n\
+             SH echo mode=$(ls -l \"$ANVIL_GATEWAY_TOKEN_FILE\" | cut -c1-10)\n\
              SH echo token=$(cat \"$ANVIL_GATEWAY_TOKEN_FILE\")\n\
-             SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
+             SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
              SH cat \"$HOME/.branchyard/connectors/INDEX.md\"\n\
              SH cat \"$HOME/.branchyard/connectors/github/SKILL.md\"",
         )
@@ -187,7 +187,7 @@ fn a_granted_turn_gets_packages_an_index_and_a_signed_token() {
         given.starts_with("http://127.0.0.1:") && given.ends_with("/mcp") && given != URL,
         "{given}"
     );
-    assert_eq!(after(&said, "mode="), "600");
+    assert_eq!(after(&said, "mode="), "-rw-------");
     // Only the granted connector is placed, with the index.
     assert_eq!(after(&said, "placed="), "INDEX.md github");
     assert!(said.contains("- github: github/SKILL.md"), "{said}");
@@ -592,7 +592,7 @@ fn two_granted_connectors_also_get_the_composite() {
     let packager = gateway(&f, &["github", "linear", "slack"]);
     let branch = f
         .task(
-            "SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
+            "SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
              SH cat \"$HOME/.branchyard/connectors/_compose/SKILL.md\"",
         )
         .options(granted(&f, &["github:read", "linear:write"]))
@@ -651,7 +651,7 @@ fn a_composite_anvil_cannot_write_is_a_warning_not_a_failure() {
     f.yard
         .use_connectors(Gateway::local(&f.yard, URL, packager.clone()).expect("a local gateway"));
     let branch = f
-        .task("SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo")
+        .task("SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo")
         .options(granted(&f, &["github", "linear"]))
         .name("uncomposed")
         .run()
@@ -1801,7 +1801,7 @@ exec cat
     let branch = f
         .task(&format!(
             "SH echo url=$ANVIL_GATEWAY_URL file=${{ANVIL_GATEWAY_TOKEN_FILE:-none}}\n\
-             SH ls -A \"$HOME/.branchyard\" | tr '\\n' ' ' | sed 's/^/home=/'; echo\n\
+             SH LC_ALL=C ls -A \"$HOME/.branchyard\" | tr '\\n' ' ' | sed 's/^/home=/'; echo\n\
              SH env | grep -ci credential_secret | sed 's/^/secrets=/'\n\
              SH cat {}",
             gate.display()
@@ -1871,19 +1871,10 @@ exec cat
         )
         .expect_err("a finished turn");
     assert_eq!(late.kind, RefusalKind::BadSecret);
-    let pid: i32 = fs::read_to_string(out.join("pid"))
+    let pid: u32 = fs::read_to_string(out.join("pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    branchyard_testkit::wait::until("the guest's proxy to be stopped", || {
-        // A zombie is dead: only a running process counts.
-        fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|stat| {
-                stat.rsplit(')')
-                    .next()
-                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-            })
-            .unwrap_or(true)
-    });
+    branchyard_testkit::wait::gone(pid);
 }

@@ -533,7 +533,8 @@ pub(crate) fn look(yard: &Yard, name: &str, given: Option<&TaskOptions>) -> Resu
     };
     // Admission denial leaves the parked record intact for an approved caller.
     yard.admit_turn(&record, &options)?;
-    let prepared = match crate::run::prepare_wake(yard, name, &options) {
+    let prompt = summary(&store, &record, &parked, max_wakes)?;
+    let prepared = match crate::run::prepare_wake(yard, name, &prompt, &options) {
         Ok(Some(prepared)) => prepared,
         // Another engine woke it, or something else started a turn.
         Ok(None) | Err(Error::Running(_)) => return Ok(false),
@@ -550,7 +551,6 @@ pub(crate) fn look(yard: &Yard, name: &str, given: Option<&TaskOptions>) -> Resu
         }
     };
     forget();
-    let prompt = summary(&store, &record, &parked, max_wakes)?;
     delegation::start_turn(yard, prepared, prompt, options)?;
     Ok(true)
 }

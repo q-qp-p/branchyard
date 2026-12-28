@@ -627,9 +627,15 @@ class Workflow(unittest.TestCase):
             "--no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . "
             "--failure-mode all --profile ci "
             "-E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) "
-            "& kind(lib)' --lcov --output-path unit.lcov",
+            "& kind(lib) & not test(/^fault_sweep::/)' --lcov --output-path unit.lcov",
             unit,
         )
+        # The fault sweeps run the whole engine, so they are not unit coverage; no job that runs
+        # the engine's tests may leave them out.
+        for job in ("test-engine", "postgres", "coverage-shard"):
+            runs = [line for line in job_text(job).splitlines() if "nextest" in line and "--partition" in line]
+            self.assertTrue(runs, job)
+            self.assertFalse([line for line in runs if "fault_sweep" in line or "kind(" in line], job)
         join = job_text("coverage")
         self.assertIn("needs: [coverage-shard, coverage-unit]", join)
         self.assertIn("if: ${{ !cancelled() }}", join)
@@ -655,6 +661,41 @@ class Workflow(unittest.TestCase):
         self.assertIn("--skip create_bridge_template", NIGHTLY)
         self.assertNotIn("--features microsandbox", NIGHTLY)
 
+    def test_every_nightly_job_has_a_timeout(self):
+        for name, lines in jobs_of(NIGHTLY).items():
+            self.assertIn("timeout-minutes:", "\n".join(lines), name)
+
+    def test_the_nightly_shards_undo_every_rule_outside_the_checkout(self):
+        text = "\n".join(jobs_of(NIGHTLY)["rules"])
+        shards = re.search(r"shard: \[([\d, ]+)\]", text)
+        assert shards is not None, text
+        numbers = [int(n) for n in shards.group(1).split(",")]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        self.assertIn(f"name: rules ${{{{ matrix.shard }}}}/{len(numbers)}", text)
+        self.assertIn(f'--shard "${{{{ matrix.shard }}}}/{len(numbers)}"', text)
+        self.assertIn('--target-dir "$RUNNER_TEMP/rules-target"', text)
+        self.assertRegex(text, r"python3 tools/install_ci_tool.py cargo-nextest\n")
+
+    def test_the_nightly_macos_job_tests_the_engine_as_check_yml_does(self):
+        text = "\n".join(jobs_of(NIGHTLY)["macos"])
+        # The runner the release builds the macOS binaries on.
+        runner = re.search(r"runs-on: (macos-\S+)", text)
+        assert runner is not None, text
+        self.assertIn(f'aarch64-apple-darwin = "{runner.group(1)}"', (ROOT / "dist-workspace.toml").read_text())
+        self.assertIn("python3 tools/install_ci_tool.py cargo-nextest-macos", text)
+        command = next(line for line in text.splitlines() if "- run: cargo nextest run" in line)
+        self.assertEqual(
+            re.findall(r"-p (\S+)", command),
+            ["branchyard", "branchyard-support", "branchyard-workspace", "branchyard-runtime"],
+        )
+        for flag in ("--locked", "--offline", "--profile ci"):
+            self.assertIn(flag, command)
+        # What the tests start is built first: a test that builds it is ended at its own limit.
+        built = text.index("--bin fake-acp-agent --bin branchyard-bridge --bin branchyard-mcp")
+        self.assertLess(built, text.index(command))
+        # Nothing is left out to make it green.
+        self.assertNotRegex(text, r" -E |--skip|continue-on-error|--retries")
+
 
 def job_text(name):
     """The text of one job in check.yml."""
@@ -678,8 +719,13 @@ def workspace_members():
 
 def controls_jobs():
     """{job name: its lines} for the jobs of check.yml, in file order."""
+    return jobs_of(WORKFLOW)
+
+
+def jobs_of(workflow):
+    """{job name: its lines} for the jobs of a workflow's text, in file order."""
     jobs, current = {}, None
-    lines = WORKFLOW.splitlines()
+    lines = workflow.splitlines()
     for line in lines[lines.index("jobs:") + 1 :]:
         match = re.match(r"^  (\w[\w-]*):\s*$", line)
         if match:

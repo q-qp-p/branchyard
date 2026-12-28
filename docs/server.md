@@ -766,7 +766,7 @@ Every error is `{"error": {"code", "message", "detail"?}}`. Codes are stable; me
 | `sync_lease_held` | (operation) | With `sync`: another runner holds the lease on one of the operation's branches; the message names it ([sync](sync.md#servers)) |
 | `sync_unavailable` | (operation) | With `sync`: the remote could not grant the lease, so the operation did not run |
 | `sync_lease_lost` | (operation) | With `sync`: while the operation ran, another runner took over the lease on one of its branches; the run was cancelled and its result not accepted, and the message names the new holder ([sync](sync.md#servers)) |
-| `interrupted` | (operation) | The server stopped before the operation finished, or its worker's claim expired after it started |
+| `interrupted` | (operation) | The server stopped before the operation finished, or its worker's claim expired after it started and its `auto_resume` was 0 or used up |
 | `internal`, `git_error`, `io_error`, `state_error`, `harness_error`, `not_a_repository` | 500 | Server-side failure |
 | `branch_exists`, `no_candidate`, `target_moved`, `conflict`, `dirty_target`, `already_merged`, `running`, `fenced` | 409 | SDK refusals; `target_moved` has `detail.expected`/`actual`, `conflict` has `detail.files`. `running`: another engine, such as a local `by`, runs a turn on the branch. `fenced`: the engine lost the branch's lease to another |
 | `invalid_name`, `unknown_harness` | 400 | SDK refusals |
@@ -839,7 +839,7 @@ A command following an operation (`run`, `fan`, `send`, `fork`, `reincarnate`, `
 | Branch locks | The same store's `branch_locks` (`by_branch_locks`), with the operation's admission and outcome | Yes, with their operations; a removal's expires after 10 minutes |
 | A turn in progress | The server process and its harness child | No: it is recovered, not continued |
 
-If the server dies before a worker starts an operation, the operation stays queued and runs once, after the restart or on another server. If it dies mid-turn, the operation becomes `interrupted` when its claim is next taken (at once when a server on the same data directory restarts, otherwise once the lease expires), and opening the repository recovers the branch: the engine kills the harness's process group if its pid and start time still match, ends the branch `interrupted` with a `recovered` event that says whether the prompt had been submitted, and never submits it again. The server, and each `by worker`, also recovers every 30 seconds (`Config::recover_interval`), which covers a local `by run` on a served repository that was killed, and on the same tick starts waiting dependents whose prerequisites settled while no engine could (`Yard::resume_graph`; [task graphs](graph.md#with-the-servers-queue)). [Durability](durability.md) describes the leases, the journal and the recovery rules, and what is not guaranteed.
+If the server dies before a worker starts an operation, the operation stays queued and runs once, after the restart or on another server. If it dies mid-turn, the operation becomes `interrupted` when its claim is next taken (at once when a server on the same data directory restarts, otherwise once the lease expires), and opening the repository recovers the branch: the engine kills the harness's process group if its pid and start time still match, ends the branch `interrupted` with a `recovered` event that says whether the prompt had been submitted, and does not submit it again unless the request asked for [automatic resume](#automatic-resume). The server, and each `by worker`, also recovers every 30 seconds (`Config::recover_interval`), which covers a local `by run` on a served repository that was killed, and on the same tick starts waiting dependents whose prerequisites settled while no engine could (`Yard::resume_graph`; [task graphs](graph.md#with-the-servers-queue)). [Durability](durability.md) describes the leases, the journal and the recovery rules, and what is not guaranteed.
 
 ## PostgreSQL
 
@@ -899,7 +899,49 @@ Limits:
 - **Webhooks** are delivered by every server that configures them, each from the shared cursor: configure them on one.
 - **Companion push** is sent once: each server claims the feed entries it read from the shared cursor (a compare-and-set) before sending ([companion](companion.md#notifications)). Servers that all send push need the same `vapid_key`.
 - **Throughput.** Each server uses one database connection for its registry; claims poll rather than `LISTEN`.
-- **No automatic failover of a running turn.** A turn whose server died is recovered as interrupted, never resumed elsewhere.
+- **A running turn moves only when its request asked for it.** A turn whose server died is recovered as interrupted; [`auto_resume`](#automatic-resume) has another worker go on with it.
+
+### Automatic resume
+
+```sh
+by run --remote https://by.internal "migrate the billing tests" --yes --auto-resume 2
+by send billing --remote https://by.internal "now the invoices" --yes --auto-resume 1
+```
+
+`auto_resume` in a task, send or fork request (`--auto-resume N` on `by run`, `by fan`, `by send` and `by fork` with `--remote`; 0 to 10, 0 by default) lets the worker that takes over a dead worker's operation go on with it instead of ending it `interrupted`. The operation stays `running` under its own ID, so whoever waits for it keeps waiting, and `resumes` on it counts the takeovers. The worker first recovers the branch, which fences the dead worker and kills what is left of a harness on its own host, and then does what the branch calls for.
+
+For a task, a fan or a fork, by what is there under each name the operation was planned to make:
+
+| The dead worker left | The next one |
+|---|---|
+| no branch | makes it. In a fan that has other branches, from their commit and in their task, whatever the base has moved to |
+| a turn that was cut off | submits its prompt again, in the same session and worktree, after a note saying what happened |
+| a turn that had ended | keeps its result; nothing runs |
+| a turn that someone had asked to stop, a shutdown included | leaves the branch `interrupted` |
+| nothing, and someone else's branch has the name | ends the operation `interrupted`. Nothing is sent to that branch, nor to the others of a fan |
+| a fork whose harness had not been given the prompt | makes the fork again, so it starts from the source's conversation |
+| a fork whose harness had the prompt and had not said which session it is in | ends `interrupted`: a new turn could not have the source's conversation. With `fresh_session` there is none to lose, and the prompt is submitted again |
+
+For a send, by whose turn it was. The branch's log since the send was admitted, and the prompt that was cut off, tell:
+
+| The branch | The next worker |
+|---|---|
+| never got the prompt | sends it, as at first |
+| was cut off in this send's turn | submits its prompt again |
+| ended this send's turn, or someone stopped it | keeps what is there; nothing runs |
+| had this send's turn, and another after it that was cut off | ends the operation `interrupted`; nothing is sent |
+| was removed | ends the operation `interrupted` |
+
+- **It repeats the prompt, not the work.** Files the lost turn wrote are still in the worktree. What it did elsewhere (a request it sent, a package it published) is not undone and may be done again: ask for this only for tasks that can stand it.
+- **It is bounded.** The count is written with the takeover, before anything runs, so an operation that takes its worker down each time stops at `auto_resume`. It is one count for a whole fan. The branch's own limits (`--max-turns`, `--budget-usd`) hold across resumes, and the request's own policy, secrets and principal are checked again as at the first start.
+- **One worker does it.** The takeover is the queue's claim, so of several servers on a database one goes on with the operation, once the dead one's lease has expired (at once for a restart on the same host).
+- **Children are left to their lead.** A delegated child's turn runs in its lead's worker, so both are cut off together. The child is recovered as `interrupted` and is never run again by the server: that could do its work twice, once by itself and once because the lead asked. The lead's resumed prompt says how each child is (`Your children now: x (interrupted …)`), and the lead decides, with `send --retry` or without the child. A lead whose turn had ended to wait for its children is woken with the same news.
+- **Refused where nothing would act on it.** A map refuses `task.auto_resume` with `invalid_request`: [run it again](map.md), which skips the items that are done. So does a plan's approval or rejection. A child's spawn, a reincarnation, a merge, an integration and a turn that a trigger resumes have no `auto_resume`: they end `interrupted`. Without `--remote` the CLI refuses the flag, since nothing outlives it to resume.
+- **A goal's later rounds are not run.** A task with a [goal](plans-and-goals.md#goals) that is gone on with ends with the turn that was submitted again; the goal's checks do not send another.
+
+**From a worker on another host.** The operation is taken over once the dead worker's claim (`--operation-lease`, 30 seconds by default) has lapsed, and the branch once its turn's lease (30 seconds) has. Nothing is killed: the process ids on record are another host's. When that host went down, nothing of the turn is left. When only its worker died, Linux ends a local harness with it, but not the commands that the harness had started; those, and a harness on another system, may keep writing in the worktree beside the new turn until they end or someone stops them there. The next worker needs the same repository at the same path with its `.branchyard` directory, on storage that both hosts mount: PostgreSQL shares the records and not the worktrees. Without the worktree the operation ends `failed` with an error that says it is missing, and nothing is submitted. A name that the dead worker had reserved and not yet made a branch of is free again after 10 minutes, so a takeover before that ends in `branch_exists`.
+
+Evidence: hermetic, with the fake agent. `tests/signals.rs` and `tests/resume.rs` kill the server binary with SIGKILL in the middle of a task's, a send's, a fan's and a fork's turn and while a lead works or waits, or plant the claim of a worker that died before it began, and start another server. The other host is a different host name written into the same stores, on one machine, with the harness left running. On PostgreSQL 16 (`tests/postgres.rs`), one of two servers on a database goes on with a send whose server was killed and then read as on another host. Run live once, on 28 December 2026: a send to Claude Code 2.1.358 whose server was killed mid-turn ([round 7](dogfood/round7/README.md)). Not done: two real hosts on shared storage, a fan, a fork or a lead taken over on PostgreSQL, and any of these but a send with a real harness.
 
 ### Worker labels
 

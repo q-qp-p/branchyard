@@ -485,10 +485,7 @@ fn a_branch_acts_only_on_its_descendants() {
     assert_eq!(recent.next_cursor, recent.total);
     let answer = delegate.inspect("kid").unwrap().last_message;
     assert!(answer.starts_with("echo: "), "{answer}");
-    assert!(
-        answer.contains("/.branchyard/tools/INDEX.md") && answer.contains("bin/tools search"),
-        "{answer}"
-    );
+    assert!(common::names_its_tools(&answer), "{answer}");
     assert!(answer.ends_with("\n\nsay kid"), "{answer}");
 }
 

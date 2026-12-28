@@ -164,6 +164,7 @@ Archived plans and dogfooding records.
 | [Implementation plan (history)](implementation-plan.md) | The original initial build plan (archived; see [Roadmap](roadmap.md) for current plans). |
 | [Dogfood round 6](dogfood/round6/README.md) | Record of dogfooding round 6 (1 November 2026): building sandboxed HTML output previews across Claude Code, Codex, Antigravity, and GLM via `by fan` and `by run`, plus [feature 2](dogfood/round6/feature2-office-viewer.md). |
 | [Dogfood round 6, feature 2](dogfood/round6/feature2-office-viewer.md) | Record of five real harnesses building the Office document viewer via `by fan` and `by run`, including judge scores and test results. |
+| [Dogfood round 7](dogfood/round7/README.md) | Record of real harnesses under crashes (28 December 2026): Claude Code and Gemini CLI with `by` killed mid-turn and retried, a plan's approval cut off, and a server killed mid-turn with `--auto-resume`. |
 | [Dogfood round 5](dogfood/round5/README.md) | Delegation battery results and notes from dogfooding round 5 ([checks](dogfood/round5/checks.md), [progress](dogfood/round5/progress.md)). |
 | [Dogfood round 4](dogfood/round4/README.md) | Delegation battery results and notes from dogfooding round 4 ([checks](dogfood/round4/checks.md), [progress](dogfood/round4/progress.md)). |
 

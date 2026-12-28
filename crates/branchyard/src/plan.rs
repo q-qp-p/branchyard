@@ -110,6 +110,40 @@ pub(crate) struct PlanState {
     pub round: u32,
 }
 
+impl PlanState {
+    /// Move an awaiting plan as `decision` says; the events that tell of it.
+    pub(crate) fn decide(&mut self, decision: &Decision) -> Vec<RecordedEvent> {
+        self.phase = decision.phase;
+        let mut events = vec![decision.activity.clone()];
+        if decision.phase == PlanPhase::Planning {
+            self.round += 1;
+            events.push(PlanActivity::Planning { round: self.round });
+        }
+        events
+            .into_iter()
+            .map(|activity| RecordedEvent {
+                at_ms: now_ms(),
+                activity: Activity::Plan(Box::new(activity)),
+            })
+            .collect()
+    }
+}
+
+/// What someone decided about the plan of round `round`, and the phase that
+/// puts it in.
+pub(crate) struct Decision {
+    pub round: u32,
+    pub phase: PlanPhase,
+    pub activity: PlanActivity,
+}
+
+impl Decision {
+    /// Whether `record` still awaits it: a plan written since is another.
+    pub(crate) fn is_awaited(&self, record: &Record) -> bool {
+        is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round == self.round)
+    }
+}
+
 /// A branch's plan as [`Yard::plan`] reports it.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -449,57 +483,47 @@ fn not_awaiting(name: &str, record: &Record) -> Error {
     }
 }
 
-/// Check that `name` awaits plan approval.
-fn awaiting(yard: &Yard, name: &str) -> Result<Record, Error> {
-    let record = yard.store().read(name)?;
-    let ok = record.info.status == BranchStatus::AwaitingPlanApproval
+/// Whether `record` awaits plan approval.
+pub(crate) fn is_awaiting(record: &Record) -> bool {
+    record.info.status == BranchStatus::AwaitingPlanApproval
         && record
             .plan
             .as_ref()
-            .is_some_and(|p| p.phase == PlanPhase::Awaiting);
-    match ok {
+            .is_some_and(|p| p.phase == PlanPhase::Awaiting)
+}
+
+/// Check that `name` awaits plan approval.
+fn awaiting(yard: &Yard, name: &str) -> Result<Record, Error> {
+    let record = yard.store().read(name)?;
+    match is_awaiting(&record) {
         true => Ok(record),
         false => Err(not_awaiting(name, &record)),
     }
 }
 
-/// Mark `name` running its next turn for an approval or a re-plan,
-/// recording `activity` and moving the plan to `phase`: the prepared send
-/// and its prompt.
-pub(crate) fn prepare(
+/// Mark `name` running its next turn, as `decision` about its plan says: the
+/// prepared send and its prompt.
+fn prepare(
     yard: &Yard,
     name: &str,
     options: &TaskOptions,
-    activity: PlanActivity,
-    phase: PlanPhase,
+    decision: Decision,
     prompt: String,
 ) -> Result<(crate::run::Prepared, String), Error> {
-    awaiting(yard, name)?;
-    let mut prepared = crate::run::prepare_send_with(yard, name, options, true, true)?;
-    let store = yard.store();
-    let fence = prepared.lease.fence().clone();
-    // Recheck under the lease: another approval may have won the race.
-    let current = store.read(name)?;
-    if !current
-        .plan
-        .as_ref()
-        .is_some_and(|p| p.phase == PlanPhase::Awaiting)
-    {
-        return Err(not_awaiting(name, &current));
+    match crate::run::prepare_plan(yard, name, &prompt, options, &decision)? {
+        Some(prepared) => Ok((prepared, prompt)),
+        // Another decision was made first.
+        None => {
+            let record = yard.store().read(name)?;
+            Err(match is_awaiting(&record) {
+                true => Error::NoPlan(format!(
+                    "{name}'s plan was written again since; read the new one with `by plan \
+                     show {name}` and decide on that"
+                )),
+                false => not_awaiting(name, &record),
+            })
+        }
     }
-    let state = prepared.record.plan.as_mut().ok_or_else(|| no_plan(name))?;
-    state.phase = phase;
-    if phase == PlanPhase::Planning {
-        state.round += 1;
-    }
-    store.write_fenced(&prepared.record, &fence)?;
-    let mut recorder = Recorder::fenced(&store, &fence, options.observer.clone());
-    recorder.record(Activity::Plan(Box::new(activity)))?;
-    if phase == PlanPhase::Planning {
-        let round = prepared.record.plan.as_ref().map_or(1, |p| p.round);
-        recorder.record(Activity::Plan(Box::new(PlanActivity::Planning { round })))?;
-    }
-    Ok((prepared, prompt))
 }
 
 /// The approval's prepared turn: the plan, or `edited` in its place.
@@ -530,12 +554,15 @@ pub(crate) fn prepare_approval(
         yard,
         name,
         options,
-        PlanActivity::Approved {
-            by: by.to_owned(),
-            edited: edited.is_some(),
+        Decision {
             round: state.round,
+            phase: PlanPhase::Approved,
+            activity: PlanActivity::Approved {
+                by: by.to_owned(),
+                edited: edited.is_some(),
+                round: state.round,
+            },
         },
-        PlanPhase::Approved,
         approved_prompt(&text, edited.is_some()),
     )
 }
@@ -555,13 +582,16 @@ pub(crate) fn prepare_replan(
         yard,
         name,
         options,
-        PlanActivity::Rejected {
-            by: by.to_owned(),
-            reason: reason.map(str::to_owned),
-            replan: true,
+        Decision {
             round,
+            phase: PlanPhase::Planning,
+            activity: PlanActivity::Rejected {
+                by: by.to_owned(),
+                reason: reason.map(str::to_owned),
+                replan: true,
+                round,
+            },
         },
-        PlanPhase::Planning,
         replan_prompt(reason),
     )
 }
@@ -621,8 +651,7 @@ pub(crate) fn reject(
     };
     let store = yard.store();
     let mut recorder = Recorder::fenced(&store, lease.fence(), options.observer.clone());
-    recorder.record(Activity::Plan(Box::new(activity)))?;
-    recorder.finish(lease, &record)?;
+    recorder.finish_saying(lease, &record, Activity::Plan(Box::new(activity)))?;
     best_effort(
         "record the fleet outcome",
         crate::fleet::observe(yard, name, None),
@@ -656,33 +685,21 @@ pub(crate) fn execute(
     )
 }
 
-/// Start `record`, newly created with its first turn's lease, planning:
-/// its plan state and a [`PlanActivity::Planning`] event. Refused for a
-/// profile whose tools Branchyard's policy never sees, since its planning
-/// could not be held read-only.
-pub(crate) fn begin(
-    yard: &Yard,
-    record: &mut Record,
-    fence: &crate::state::Fence,
-    profile: &branchyard_harness::profiles::Profile,
-) -> Result<(), Error> {
-    check_profile(profile)?;
-    record.plan = Some(PlanState {
+/// What the log says of a branch's first planning turn.
+pub(crate) fn planning_event() -> RecordedEvent {
+    RecordedEvent {
+        at_ms: now_ms(),
+        activity: Activity::Plan(Box::new(PlanActivity::Planning { round: 1 })),
+    }
+}
+
+/// A branch about to plan for the first time.
+pub(crate) fn planning_state() -> PlanState {
+    PlanState {
         phase: PlanPhase::Planning,
         plan: None,
         round: 1,
-    });
-    let store = yard.store();
-    store.write_fenced(record, fence)?;
-    store.append(
-        &record.info.name,
-        &RecordedEvent {
-            at_ms: now_ms(),
-            activity: Activity::Plan(Box::new(PlanActivity::Planning { round: 1 })),
-        },
-        Some(fence),
-    )?;
-    Ok(())
+    }
 }
 
 /// Refuse planning with a profile whose tool requests never reach the

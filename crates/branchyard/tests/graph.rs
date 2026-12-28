@@ -932,6 +932,54 @@ fn a_dependent_blocked_by_an_interrupted_prerequisite_starts_once_it_is_integrat
     assert_eq!(parser.info().turns, 1);
 }
 
+/// A person may merge an interrupted prerequisite's branch with `git`
+/// alone, and Branchyard is told nothing: what waits for it goes by what the
+/// parent's branch contains, not by what was recorded.
+#[test]
+fn a_prerequisite_merged_by_hand_no_longer_blocks_whatever_its_record_says() {
+    let f = Fixture::new();
+    let options = delegating(&f, Envelope::default());
+    let root = root(&f, &options);
+    let delegate = root.delegate(options.clone()).unwrap();
+    delegate
+        .apply_graph(
+            vec![
+                // Writes orphan.log in its worktree, then hangs.
+                spawn("lexer", "ORPHAN", &[]),
+                spawn("parser", "WRITE parser.txt=1", &["lexer"]),
+            ],
+            0,
+        )
+        .unwrap();
+    let log = f
+        .yard
+        .branch("lexer")
+        .unwrap()
+        .info()
+        .worktree
+        .join("orphan.log");
+    wait::until("lexer to write its work", || log.is_file());
+    delegate.cancel("lexer").unwrap();
+    root.wait_subtree().unwrap();
+    assert!(matches!(
+        status(&f.yard, "parser"),
+        BranchStatus::Blocked { .. }
+    ));
+
+    let merged = branchyard_support::child::git_command()
+        .args(["merge", "-q", "--no-edit", "by/lexer"])
+        .current_dir(&root.info().worktree)
+        .status()
+        .unwrap();
+    assert!(merged.success());
+    f.yard.resume_graph(&options).unwrap();
+    root.wait_subtree().unwrap();
+    assert_eq!(status(&f.yard, "lexer"), BranchStatus::Interrupted);
+    assert_eq!(status(&f.yard, "parser"), BranchStatus::Ready);
+    let parser = f.yard.branch("parser").unwrap();
+    assert!(parser.info().worktree.join("orphan.log").is_file());
+}
+
 /// The child process of the recovery test: applies a graph whose
 /// prerequisite writes a file and then hangs, then waits, until killed.
 #[test]

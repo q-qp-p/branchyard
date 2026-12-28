@@ -531,6 +531,9 @@ jobs:
   coverage-unit:
     # Unit-test coverage alone (`kind(lib)`), replayed from build-coverage's
     # archive in parallel with `coverage-shard`.
+    # The fault sweeps are not unit tests: each runs the whole engine in child
+    # processes, which would count as unit coverage, and takes nine tenths of
+    # the job. They run in `test-engine`, `postgres` and `coverage-shard`.
     name: coverage unit
     needs: [build-coverage]
     runs-on: ubuntu-latest
@@ -553,7 +556,7 @@ jobs:
         with:
           name: coverage-bins
       - run: mkdir -p plain-bins target/llvm-cov-target/debug && tar -xf coverage-plain-bins.tar -C plain-bins && tar -xf coverage-bins.tar -C target/llvm-cov-target/debug
-      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci -E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) & kind(lib)' --lcov --output-path unit.lcov
+      - run: cargo llvm-cov nextest --no-clean --archive-file coverage-tests.tar.zst --extract-overwrite --workspace-remap . --failure-mode all --profile ci -E '(package(=branchyard) | package(=branchyard-provision) | package(=branchyard-substrate)) & kind(lib) & not test(/^fault_sweep::/)' --lcov --output-path unit.lcov
         env:
           BY_TEST_PREBUILT_BINS: '1'
           BY_TEST_PREBUILT_BIN_DIR: ${{ github.workspace }}/target/llvm-cov-target/debug

@@ -29,6 +29,7 @@ use crate::api::{App, RepoState};
 use crate::console::Projection;
 use crate::error::{self, ApiError};
 use crate::ops::{Executor, Finished};
+use crate::resume::{self, Go};
 use crate::store::StoredOperation;
 
 /// Every kind of operation, as its queue row describes it.
@@ -148,12 +149,12 @@ impl Work {
         self,
         app: &App,
         repo: &RepoState,
-        principal: Option<&crate::config::Principal>,
-        trace: Option<&str>,
-        admitted_ms: u64,
+        stored: &StoredOperation,
         projection: &mut Projection,
     ) -> Result<OperationResult, ErrorBody> {
-        let trace_parent = trace.map(str::to_owned);
+        let principal = stored.principal.as_ref();
+        let admitted_ms = stored.operation.created_at_ms;
+        let trace_parent = stored.trace.clone();
         let sdk = |e: branchyard::Error| *error::sdk(&e).body;
         let api = |e: ApiError| *e.body;
         let yard = &repo.yard;
@@ -182,6 +183,13 @@ impl Work {
                     admitted_ms: Some(admitted_ms),
                     ..options
                 };
+                if stored.operation.resumes > 0 {
+                    let gone_on = resume::task(yard, &stored.operation, &request, &options)
+                        .map_err(|error| projection.error(error))?;
+                    if let Some(branches) = gone_on {
+                        return finished(branches).map_err(|error| projection.error(sdk(error)));
+                    }
+                }
                 let builder = yard.task(request.prompt.clone()).options(options);
                 let ran = match request.harnesses.is_empty() {
                     true => builder.run().map(|b| vec![b]),
@@ -202,8 +210,27 @@ impl Work {
                 };
                 let target = yard.branch(&branch).map_err(sdk)?;
                 send_allowed(app, &target, &branch, &request).map_err(api)?;
+                let mut noted = false;
+                if stored.operation.resumes > 0 {
+                    match resume::send(&target, &stored.operation, repo, &request)? {
+                        (Go::FromStart, since) => noted = since.feedback,
+                        (Go::Again(prompt), _) => {
+                            return target
+                                .send(&prompt, options)
+                                .and_then(|b| finished(vec![b]))
+                                .map_err(sdk)
+                        }
+                        (Go::Done, _) => {
+                            return resume::kept(yard, &branch, &options)
+                                .and_then(|b| finished(vec![b]))
+                                .map_err(sdk)
+                        }
+                    }
+                }
                 let prompt = sent_prompt(&target, &request).map_err(api)?;
-                record_feedback(&target, &prompt, &request).map_err(sdk)?;
+                if !noted {
+                    record_feedback(&target, &prompt, &request).map_err(sdk)?;
+                }
                 target
                     .send(&prompt, options)
                     .and_then(|b| finished(vec![b]))
@@ -217,6 +244,13 @@ impl Work {
                     trace_parent: trace_parent.clone(),
                     ..fork_options(app, repo, &request).map_err(api)?
                 };
+                if stored.operation.resumes > 0 {
+                    let gone_on =
+                        resume::fork(yard, &stored.operation, &branch, &request, &options)?;
+                    if let Some(fork) = gone_on {
+                        return finished(vec![fork]).map_err(sdk);
+                    }
+                }
                 yard.branch(&branch)
                     .and_then(|source| match request.at {
                         Some(turn) => source.fork_at(turn, &request.prompt, options),
@@ -482,6 +516,15 @@ impl Executor for AppExecutor {
         }
     }
 
+    fn auto_resume(&self, work: &Value) -> u32 {
+        match serde_json::from_value::<Work>(work.clone()) {
+            Ok(Work::Task { request, .. }) => request.auto_resume,
+            Ok(Work::Send { request, .. }) => request.auto_resume,
+            Ok(Work::Fork { request, .. }) => request.auto_resume,
+            _ => 0,
+        }
+    }
+
     fn stop_for_shutdown(&self, stored: &StoredOperation) {
         let operation = &stored.operation;
         for branch in &operation.branches {
@@ -600,7 +643,7 @@ impl Executor for AppExecutor {
             }
             Ok(ids)
         };
-        let before_tasks = match task_ids() {
+        let mut before_tasks = match task_ids() {
             Ok(ids) => ids,
             Err(error) => {
                 return Finished {
@@ -656,16 +699,7 @@ impl Executor for AppExecutor {
                 .map_err(|e| {
                     *ApiError::internal(format!("unreadable operation description: {e}")).body
                 })
-                .and_then(|work| {
-                    work.run(
-                        app,
-                        repo,
-                        stored.principal.as_ref(),
-                        stored.trace.as_deref(),
-                        operation.created_at_ms,
-                        &mut projection,
-                    )
-                })
+                .and_then(|work| work.run(app, repo, stored, &mut projection))
         };
         let (result, lost) = run_under_leases(app, repo, &operation.branches, &leases, run);
         // A run whose lease was lost is not accepted: another runner may be
@@ -700,6 +734,15 @@ impl Executor for AppExecutor {
                 None
             }
         };
+        // What a worker that died made for this operation is the operation's
+        // too: its task and what it spent. Not when the takeover ended
+        // `interrupted`: a branch there may be someone else's.
+        if operation.resumes > 0 && !matches!(&result, Err(e) if e.code == "interrupted") {
+            for name in &stored.creates {
+                before.remove(name);
+                before_tasks.remove(name);
+            }
+        }
         let projection_tasks = match task_ids() {
             Ok(mut ids) => {
                 ids.retain(|name, id| before_tasks.get(name) != Some(id));
@@ -986,6 +1029,10 @@ pub(crate) fn map_spec(request: &MapRequest) -> Result<branchyard::MapSpec, ApiE
             return Err(ApiError::bad_request(format!("a map takes no {what}")));
         }
     }
+    resume::unsupported(
+        task.auto_resume,
+        "a map is not gone on with by itself: running it again skips its items done",
+    )?;
     if request.items.is_empty() {
         return Err(ApiError::bad_request("the map has no items"));
     }
@@ -1077,6 +1124,7 @@ fn task_options_from(
             "give harness for one branch or harnesses for several, not both",
         ));
     }
+    resume::bounded(request.auto_resume)?;
     let budget = request.budget.to_budget().map_err(ApiError::bad_request)?;
     if let Some(contract) = &request.result {
         contract
@@ -1152,6 +1200,10 @@ pub(crate) fn plan_send_options(
     repo: &RepoState,
     request: &SendRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::unsupported(
+        request.auto_resume,
+        "a plan's decision is not gone on with by itself",
+    )?;
     let request = SendRequest {
         prompt: "plan".into(),
         ..request.clone()
@@ -1196,6 +1248,7 @@ pub(crate) fn send_options(
     repo: &RepoState,
     request: &SendRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::bounded(request.auto_resume)?;
     if let Some(patch) = &request.session_patch {
         patch.check().map_err(ApiError::bad_request)?;
         if request.provision.is_some() {
@@ -1344,6 +1397,7 @@ pub(crate) fn fork_options(
     repo: &RepoState,
     request: &ForkRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::bounded(request.auto_resume)?;
     if request.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is empty"));
     }

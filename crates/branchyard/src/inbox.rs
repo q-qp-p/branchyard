@@ -654,7 +654,7 @@ mod tests {
             .unwrap()
         {
             Acquired::Granted(fence) => fence,
-            Acquired::Held(row) => panic!("held by {row:?}"),
+            other => panic!("not granted: {other:?}"),
         };
         let sent = store
             .backend()
@@ -673,7 +673,7 @@ mod tests {
     fn a_failure_before_the_submit_is_journaled_leaves_messages_pending() {
         let (_t, store, fence, id) = running("fail");
         // The turn loses its lease: journaling the submit is refused.
-        store.backend().finish(&fence, None, None).unwrap();
+        store.backend().finish(&fence, None).unwrap();
         assert!(matches!(
             begin_submit(&store, &fence, "parent", "go"),
             Err(Error::Fenced(_))

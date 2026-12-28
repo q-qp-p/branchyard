@@ -109,6 +109,85 @@ fn a_chunk_over_the_caller_cap_is_refused() {
     );
 }
 
+/// The longest size line is 4096 bytes with its CRLF, and the longest
+/// trailer line 8192.
+#[test]
+fn a_chunked_line_is_refused_one_byte_over_its_limit() {
+    let size = |length: usize| format!("0;{}\r\n\r\n", "x".repeat(length - 4)).into_bytes();
+    assert_eq!(chunked(&size(4096)), Ok(Vec::new()));
+    assert!(matches!(
+        chunked(&size(4097)),
+        Err(WireError::BadChunkSize(_))
+    ));
+    let trailer = |length: usize| format!("0\r\nX:{}\r\n\r\n", "x".repeat(length - 4)).into_bytes();
+    assert_eq!(chunked(&trailer(8192)), Ok(Vec::new()));
+    assert!(matches!(
+        chunked(&trailer(8193)),
+        Err(WireError::BadTrailer(_))
+    ));
+    // All trailer lines together, 65536 bytes.
+    let trailers = |last: usize| {
+        let line = |length: usize| format!("X:{}\r\n", "x".repeat(length - 4));
+        format!("0\r\n{}{}\r\n", line(8192).repeat(7), line(last)).into_bytes()
+    };
+    assert_eq!(chunked(&trailers(8192)), Ok(Vec::new()));
+    let two = [&trailers(8192)[..3], b"X:x\r\n", &trailers(8192)[3..]].concat();
+    assert!(matches!(chunked(&two), Err(WireError::BadTrailer(_))));
+}
+
+/// `usize::MAX` is "no limit", not a limit that wraps to nothing.
+#[test]
+fn a_limit_of_usize_max_reads_everything() {
+    let wire = b"5\r\nhello\r\n0\r\n\r\n".to_vec();
+    for (wire, framing) in [
+        (wire, Framing::Chunked),
+        (b"hello".to_vec(), Framing::Length(5)),
+        (b"hello".to_vec(), Framing::UntilClose),
+    ] {
+        assert_eq!(
+            read_body(Cursor::new(wire), framing, usize::MAX).as_deref(),
+            Ok(&b"hello"[..]),
+            "{framing:?}"
+        );
+    }
+    let head = b"GET / HTTP/1.1\r\n\r\n";
+    assert_eq!(
+        read_head(&mut &head[..], usize::MAX),
+        Ok(Some(head.to_vec()))
+    );
+}
+
+/// Hands over one byte, then times out, by turns, as a socket with a read
+/// timeout does under a slow peer.
+struct Stalling<'a>(&'a [u8], bool);
+
+impl Read for Stalling<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.1 = !self.1;
+        if self.1 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let n = buf.len().min(self.0.len()).min(1);
+        buf[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+/// A read that timed out used to lose what it had taken of a chunk-size
+/// line: `10` cut after its `1` was then read as `0`, the end of the body.
+#[test]
+fn a_chunked_body_goes_on_after_a_read_that_timed_out() {
+    let wire = b"10\r\n0123456789abcdef\r\n0\r\nX-T: 1\r\n\r\nNEXT";
+    let mut rest = BufReader::with_capacity(1, Stalling(wire, false));
+    let mut body = ChunkedReader::new(&mut rest);
+    let mut out = Vec::new();
+    while let Err(error) = body.read_to_end(&mut out) {
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    assert_eq!(out, b"0123456789abcdef");
+}
+
 #[test]
 fn a_chunked_body_over_the_limit_is_refused() {
     let wire = b"4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n".to_vec();
@@ -435,6 +514,8 @@ fn request_heads_are_validated_on_the_way_out() {
         ("X-A", "b\r\nInjected: 1"),
         ("X-A", "b\nc"),
         ("X-A", "b\0"),
+        ("X-A", "b\x0b"),
+        ("X-A", "b\x7f"),
         ("X A", "b"),
         ("X:A", "b"),
         ("", "b"),
@@ -527,6 +608,8 @@ fn urls_split_and_refuse() {
         "http://[::1",
         "http://[::1]x",
         "http://[]/",
+        "http://[127.0.0.1]/",
+        "http://[80]/",
         "http://a:b:80/",
         "http://h /p",
         "http://h/\r\nX: 1",
@@ -572,6 +655,9 @@ fn a_url_in_a_message_never_shows_its_user_information() {
         ("http:/ann:secret-pw@host/", "host/"),
         ("http//ann:secret-pw@host", "host"),
         ("//ann:secret-pw@host", "host"),
+        // A `://` that is the password's is not the end of a scheme.
+        ("ann:secret-pw://x@host/p", "host/p"),
+        ("http:/ann:secret-pw://x@host", "host"),
         // A URL that parses is as it is: the `@` is its path's or query's.
         ("https://host/path@x", "https://host/path@x"),
         ("https://host/p?to=a@b", "https://host/p?to=a@b"),
@@ -596,6 +682,8 @@ fn a_url_in_a_message_never_shows_its_user_information() {
         "http:/ann:secret-pw@host/",
         "http//ann:secret-pw@host",
         "//ann:secret-pw@host",
+        "ann:secret-pw://x@host/p",
+        "http:/ann:secret-pw://x@host",
     ] {
         let error = HttpUrl::parse(url).unwrap_err().to_string();
         assert!(

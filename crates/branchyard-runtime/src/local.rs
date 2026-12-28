@@ -516,7 +516,7 @@ fn group_members(pgid: u32) -> Vec<String> {
     #[cfg(not(target_os = "linux"))]
     {
         let Ok(listing) = Command::new("ps")
-            .args(["-A", "-o", "pgid=", "-o", "stat=", "-o", "comm="])
+            .args(["-A", "-o", "pgid=", "-o", "stat=", "-o", "ucomm="])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()

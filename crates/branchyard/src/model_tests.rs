@@ -28,11 +28,8 @@ use crate::graph::{advance_with, reopen, settle_unstarted, After, GraphBackend a
 use crate::obligations::{self, ObligationKind};
 use crate::recover;
 use crate::sqlite::Sqlite;
-use crate::state::{Acquired, Backend as _, Begun, Fence, Owner, Record, Store, LEASE_TTL};
-use crate::{
-    names, Activity, BranchInfo, BranchStatus, Error, Provisioning, RecordedEvent, TaskOptions,
-    Yard,
-};
+use crate::state::{Acquired, Backend as _, Begun, Ending, Fence, Owner, Record, Store, LEASE_TTL};
+use crate::{names, BranchInfo, BranchStatus, Error, Provisioning, TaskOptions, Yard};
 
 const T0: u64 = 1_000_000;
 const LEASE_TTL_MS: u64 = 30_000;
@@ -394,6 +391,7 @@ fn build_record_b1(
         check_inherited: false,
         limits: None,
         retry: None,
+        stopped: false,
         command: None,
         home: None,
         cost_baseline: None,
@@ -930,7 +928,7 @@ impl Model for LeaseEffectsModel {
                                 Some(FenceSnap::from_fence(&fence));
                             next.reclaimed_owner0_res = false;
                         }
-                        Ok(Acquired::Held(_)) => {}
+                        Ok(Acquired::Held(_) | Acquired::Changed) => {}
                         Err(Error::BranchExists(_)) => {
                             next.reclaimed_double_create_refused = true;
                         }
@@ -1007,11 +1005,7 @@ impl Model for LeaseEffectsModel {
                         next_turns,
                         None,
                     );
-                    let ev = RecordedEvent {
-                        at_ms: state.now_ms,
-                        activity: Activity::Status(BranchStatus::Ready),
-                    };
-                    match sqlite.finish(&fence, Some(&rec), Some(&ev)) {
+                    match sqlite.finish(&fence, Some(&Ending::settled(&rec))) {
                         Ok(()) => {
                             let stale = next.engine_fences[usize::from(r)].take()?;
                             push_stale_fence(&mut next.stale_fences, stale);
@@ -1103,7 +1097,7 @@ impl Model for LeaseEffectsModel {
                             Err(Error::Fenced(_))
                         ));
                         assert!(matches!(
-                            sqlite.finish(&fence, Some(&rec), None),
+                            sqlite.finish(&fence, Some(&Ending::settled(&rec))),
                             Err(Error::Fenced(_))
                         ));
                         next.stale_fence_rejected = true;
@@ -1137,7 +1131,7 @@ impl Model for LeaseEffectsModel {
                             matches!(sqlite.write(&rec, Some(&fence)), Err(Error::Fenced(_)))
                                 && matches!(sqlite.renew(&fence, LEASE_TTL), Err(Error::Fenced(_)))
                                 && matches!(
-                                    sqlite.finish(&fence, Some(&rec), None),
+                                    sqlite.finish(&fence, Some(&Ending::settled(&rec))),
                                     Err(Error::Fenced(_))
                                 )
                         })
@@ -1651,12 +1645,8 @@ impl Model for DagModel {
                     };
                     let mut rec = sqlite.read(DAG_NODES[i]).expect("read").expect("exists");
                     rec.info.status = outcome.to_branch_status();
-                    let ev = RecordedEvent {
-                        at_ms: T0,
-                        activity: Activity::Status(rec.info.status.clone()),
-                    };
                     sqlite
-                        .finish(&fence, Some(&rec), Some(&ev))
+                        .finish(&fence, Some(&Ending::settled(&rec)))
                         .expect("finish running node");
                 }
                 DagAction::Integrate(i) => {

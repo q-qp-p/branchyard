@@ -934,6 +934,7 @@ fn run_request(
         provision: provision(task)?,
         seats: None,
         require_labels: task.require_labels.clone(),
+        auto_resume: task.auto_resume,
         preset: task.env.clone(),
         priority: task.priority,
         plan: task.plan,
@@ -1104,6 +1105,7 @@ fn fan_request(
     let (policy, notice) = permissions(task)?;
     let provider = provider(task)?;
     let request = TaskRequest {
+        auto_resume: task.auto_resume,
         prompt: prompt.to_owned(),
         issue: None,
         harness: None,
@@ -1158,6 +1160,7 @@ pub fn map(env: &Env, remote: &Remote, args: &crate::args::MapArgs, json: bool) 
         remove_done: args.rm,
         retry_failed: args.retry_failed,
         task: TaskRequest {
+            auto_resume: 0,
             prompt: prompt.clone(),
             issue: None,
             harness: task.harness.clone(),
@@ -1297,6 +1300,7 @@ fn send_request(
             require_labels: task.require_labels.clone(),
             priority: task.priority,
             feedback: None,
+            auto_resume: task.auto_resume,
         },
         notice,
     ))
@@ -1479,6 +1483,7 @@ fn fork_request(
         provision: provision(task)?,
         require_labels: task.require_labels.clone(),
         priority: task.priority,
+        auto_resume: task.auto_resume,
     };
     Ok((request, notice))
 }
@@ -1694,6 +1699,7 @@ pub fn rig(env: &Env, remote: &Remote, plan: &RigPlan, prompt: &str, args: &RigA
         }))
         .collect();
     let request = TaskRequest {
+        auto_resume: 0,
         prompt: prompt.to_owned(),
         issue: None,
         harness: Some(root.harness.clone()),
@@ -1822,6 +1828,22 @@ mod tests {
         assert!(wire.get("session_patch").is_none());
     }
 
+    #[test]
+    fn auto_resume_reaches_every_request_that_takes_it() {
+        let task = TaskArgs {
+            permissions: crate::args::Permissions::Yes,
+            auto_resume: 3,
+            ..Default::default()
+        };
+        let (send, _) = send_request(&task, Prompt::Text("more")).unwrap();
+        let (fork, _) = fork_request("other", false, None, &task).unwrap();
+        let (fan, ..) = fan_request("go", &["a".into(), "b".into()], &task).unwrap();
+        assert_eq!(
+            [send.auto_resume, fork.auto_resume, fan.auto_resume],
+            [3; 3]
+        );
+    }
+
     fn info(name: &str, provider: &str, isolated: bool) -> BranchInfo {
         BranchInfo {
             name: name.into(),
@@ -1911,6 +1933,7 @@ mod tests {
             requires: Vec::new(),
             waiting: None,
             priority: 0,
+            resumes: 0,
         }
     }
 

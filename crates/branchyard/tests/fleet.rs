@@ -126,7 +126,7 @@ fn a_routed_run_records_its_route_kind_and_outcome() {
 fn a_harness_failure_fails_over_to_the_next_candidate() {
     let f = Fixture::new();
     let broken = FleetCandidate {
-        command: Some(vec!["/bin/false".into()]),
+        command: Some(vec!["/usr/bin/false".into()]),
         ..candidate("gemini-cli")
     };
     let table = fleet(FleetEntry {
@@ -184,7 +184,7 @@ fn a_harness_failure_fails_over_to_the_next_candidate() {
 fn a_failover_keeps_the_entrys_limits() {
     let f = Fixture::new();
     let broken = FleetCandidate {
-        command: Some(vec!["/bin/false".into()]),
+        command: Some(vec!["/usr/bin/false".into()]),
         ..candidate("gemini-cli")
     };
     let table = fleet(FleetEntry {
@@ -221,7 +221,7 @@ fn a_failover_keeps_the_entrys_limits() {
 fn a_failover_never_moves_to_a_candidate_the_router_excluded() {
     let f = Fixture::new();
     let broken = FleetCandidate {
-        command: Some(vec!["/bin/false".into()]),
+        command: Some(vec!["/usr/bin/false".into()]),
         ..candidate("gemini-cli")
     };
     let table = fleet(FleetEntry {
@@ -287,7 +287,7 @@ fn a_task_failure_or_a_chain_without_candidates_never_fails_over() {
 
     // The only candidate broken: nothing left to fail over to, said so.
     let broken = FleetCandidate {
-        command: Some(vec!["/bin/false".into()]),
+        command: Some(vec!["/usr/bin/false".into()]),
         ..candidate("gemini-cli")
     };
     let alone = fleet(FleetEntry {
@@ -312,7 +312,7 @@ fn a_task_failure_or_a_chain_without_candidates_never_fails_over() {
     let off = fleet(FleetEntry {
         candidates: vec![
             FleetCandidate {
-                command: Some(vec!["/bin/false".into()]),
+                command: Some(vec!["/usr/bin/false".into()]),
                 ..candidate("gemini-cli")
             },
             candidate("qwen-code"),

@@ -229,6 +229,9 @@ STEPS = (
     # The lint table's exceptions only fall, and every crate inherits the table.
     Step("check_lint_ratchet", "controls", (PY, "tools/check_lint_ratchet.py")),
     Step("test_check_lint_ratchet", "controls", (PY, "tests/test_check_lint_ratchet.py")),
+    # Each rule of tools/rules.toml still names text and tests that exist; nightly.yml undoes them.
+    Step("check_rules", "fast", (PY, "tools/check_rules.py", "--check")),
+    Step("test_check_rules", "fast", (PY, "tests/test_check_rules.py")),
     # HTTP framing is parsed only in branchyard-wire.
     Step("check_wire", "controls", (PY, "tools/check_wire.py")),
     Step("test_check_wire", "controls", (PY, "tests/test_check_wire.py")),

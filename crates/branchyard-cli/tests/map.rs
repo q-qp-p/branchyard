@@ -358,16 +358,18 @@ printf '```json\n{"k": %s}\n```\n' "$k"
     ]);
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let peaks = fs::read_to_string(state.join("peaks")).unwrap();
-    assert!(!peaks.contains("timeout"), "{peaks}");
+    // How each item ended and what its branch said, for an attempt made twice.
+    let report = repo.json(&["map", "show", "pairs", "--json"]);
+    let rows = &report["rows"];
+    assert!(!peaks.contains("timeout"), "{peaks}\n{rows}");
     let peaks: Vec<&str> = peaks.lines().collect();
-    assert_eq!(peaks.len(), 4, "{peaks:?}");
+    assert_eq!(peaks.len(), 4, "{peaks:?}\n{rows}");
     let max = peaks
         .iter()
         .map(|p| p.parse::<u32>().unwrap())
         .max()
         .unwrap();
     assert_eq!(max, 2, "{peaks:?}");
-    let report = repo.json(&["map", "show", "pairs", "--json"]);
     assert_eq!(report["done"], 4, "{report}");
 }
 

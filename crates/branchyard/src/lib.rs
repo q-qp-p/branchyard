@@ -120,6 +120,10 @@ mod egress;
 mod endpoint;
 mod engine;
 mod environments;
+#[cfg(test)]
+mod fault;
+#[cfg(test)]
+mod fault_sweep;
 mod feedback;
 mod fleet;
 mod git;
@@ -261,8 +265,8 @@ pub use changes::{
     MAX_TOTAL_LINES,
 };
 pub use checkpoint::{
-    entries as checkpoint_entries, recorded as recorded_checkpoints, CheckpointEntry, Checkpoints,
-    Rewound,
+    asks, entries as checkpoint_entries, recorded as recorded_checkpoints, CheckpointEntry,
+    Checkpoints, Rewound,
 };
 pub use compare::{attempt as compare_attempt, diff_files, mark_unique, Attempt, AttemptCheck};
 pub use contract::{ResultCapture, ResultContract, ResultPurpose};
@@ -439,6 +443,20 @@ impl Yard {
     /// to reconcile a long-lived yard, as the server does.
     pub fn recover(&self) -> Result<Vec<Recovery>, Error> {
         recover::all(self)
+    }
+
+    /// What the engine that ran `branch`'s last turn left, for whoever takes
+    /// its work over: the turn is recovered first if that engine stopped.
+    pub fn cut_off(&self, branch: &str) -> Result<CutOff, Error> {
+        recover::cut_off(self, branch)
+    }
+
+    /// Start the next turn of `branch` under `options` if it is parked on
+    /// children that have all settled, as the engine that parked it would
+    /// have: for whoever goes on with its work after that engine stopped.
+    /// True when a turn started; wait for it with [`Branch::wait_subtree`].
+    pub fn wake(&self, branch: &str, options: &TaskOptions) -> Result<bool, Error> {
+        wake::look(self, branch, Some(options))
     }
 
     /// Start every `waiting` branch whose prerequisites have all settled,
@@ -3985,6 +4003,20 @@ pub struct FeedEvent {
     pub position: u64,
     pub branch: String,
     pub event: RecordedEvent,
+}
+
+/// What a branch's last turn left, as [`Yard::cut_off`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CutOff {
+    /// An engine still holds the turn, or held it until so recently that
+    /// its lease has not lapsed.
+    Running,
+    /// The turn ended and its outcome is recorded.
+    Ended,
+    /// The turn was cut off after someone asked it to stop.
+    Stopped,
+    /// The turn was cut off: this is its prompt, whose outcome is unknown.
+    Prompt(String),
 }
 
 /// A branch [`Yard::recover`] took over.

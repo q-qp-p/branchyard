@@ -27,6 +27,8 @@ mod build;
 pub mod corpus;
 mod error;
 mod head;
+#[cfg(kani)]
+mod proofs;
 mod url;
 
 pub use body::{

@@ -49,7 +49,9 @@ fn reserve_no_files_before_effects_and_replay_after_restart() {
     assert_eq!(first.id, reservation.id());
     assert_eq!(first.by, "subject:alice");
     assert_eq!(first.files, TaskFiles::NoFiles);
-    assert_eq!(yard.root(), reservation.work_root());
+    // As git names it: macOS reaches its temporary directory through a link.
+    let work_root = std::fs::canonicalize(reservation.work_root()).unwrap();
+    assert_eq!(std::fs::canonicalize(yard.root()).unwrap(), work_root);
     let main = git(yard.root(), &["rev-parse", "main"]);
     git(yard.root(), &["branch", "by/existing-session", "main"]);
     drop(yard);

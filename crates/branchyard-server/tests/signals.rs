@@ -16,45 +16,12 @@ use std::time::{Duration, Instant};
 use branchyard_client::api::OperationState;
 use branchyard_client::{new_key, Client};
 use branchyard_testkit::wait;
-use common::{fake_agent, started, task, Fixture, TOKEN};
+use common::{fake_agent, spawn_with, started, task, Fixture, TOKEN};
 
 /// The server binary on an ephemeral port, serving the fixture's
 /// repository with the fake agent, and its URL.
 fn spawn(f: &Fixture, grace: &str) -> (Child, String) {
-    let token = f.dir.join("token");
-    std::fs::write(&token, format!("{TOKEN}\n")).unwrap();
-    let mut child =
-        branchyard_testkit::hermetic(&mut Command::new(env!("CARGO_BIN_EXE_branchyard-server")))
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--quiet",
-                "--shutdown-grace",
-                grace,
-            ])
-            .arg("--repo")
-            .arg(format!("app={}", f.root.display()))
-            .arg("--data-dir")
-            .arg(&f.data)
-            .arg("--token-file")
-            .arg(&token)
-            .arg("--harness-command")
-            .arg(format!("gemini-cli={}", fake_agent().display()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let url = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap_or_else(|| panic!("server did not start: {line:?}"))
-        .to_owned();
-    (child, url)
+    spawn_with(f, grace, &[])
 }
 
 /// Send `signal` and time the exit; kills the server after `limit`.
@@ -319,5 +286,141 @@ fn sigterm_stops_the_server_within_its_grace_period() {
         "{log:?}"
     );
     let (code, _, _) = stop(&mut again, "INT", Duration::from_secs(20));
+    assert_eq!(code, Some(0));
+}
+
+/// A server killed in the middle of a turn: with `auto_resume` the next one
+/// goes on with the task, in the same operation, on what the turn left.
+/// Killed again, with none left, the operation is `interrupted` as any other.
+#[test]
+fn a_killed_servers_task_is_gone_on_with_as_often_as_it_asked() {
+    let f = Fixture::new();
+    let mark = f.dir.join("mark");
+    let submit = |client: &Client, name: &str, prompt: &str| {
+        let request = branchyard_client::api::TaskRequest {
+            auto_resume: 1,
+            ..task(prompt, name)
+        };
+        let repo = client.repo("app");
+        repo.submit_task(&request, &new_key()).unwrap()
+    };
+    let prompts = |client: &Client, name: &str| {
+        let log = client.repo("app").events(name, 0);
+        let log = log.map(|log| log.events).unwrap_or_default();
+        log.iter()
+            .filter(|e| matches!(e.activity, branchyard::Activity::Prompt(_)))
+            .count()
+    };
+
+    let (mut first, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let hangs = submit(&client, "hangs", "HANG");
+    // Hangs until `mark` says it may finish.
+    let ends = submit(
+        &client,
+        "ends",
+        &format!(
+            "SH echo here >> kept.txt; test -e '{}' || exec sleep 600",
+            mark.display()
+        ),
+    );
+    let kept = f.root.join(".branchyard/worktrees/ends/kept.txt");
+    wait::until("both turns to start", || {
+        prompts(&client, "hangs") == 1 && kept.exists()
+    });
+    first.kill().unwrap();
+    first.wait().unwrap();
+    std::fs::write(&mark, "").unwrap();
+
+    let (mut second, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let ended = client.wait(&ends.id).unwrap();
+    assert_eq!(ended.state, OperationState::Succeeded, "{ended:?}");
+    assert_eq!(ended.resumes, 1);
+    let branch = client.repo("app").branch("ends").unwrap();
+    assert_eq!(branch.status, branchyard::BranchStatus::Ready, "{branch:?}");
+    assert_eq!(prompts(&client, "ends"), 2);
+    let kept = std::fs::read_to_string(branch.worktree.join("kept.txt")).unwrap();
+    assert_eq!(kept, "here\nhere\n", "the first turn's work is still there");
+    wait::until("the other to be gone on with", || {
+        prompts(&client, "hangs") == 2
+    });
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    let (mut third, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let ended = client.wait(&hangs.id).unwrap();
+    assert_eq!(ended.state, OperationState::Interrupted, "{ended:?}");
+    let why = ended.error.unwrap().message;
+    assert!(why.contains("its auto_resume of 1 is used up"), "{why}");
+    assert_eq!(prompts(&client, "hangs"), 2, "not submitted a third time");
+    let (code, _, _) = stop(&mut third, "INT", Duration::from_secs(20));
+    assert_eq!(code, Some(0));
+}
+
+/// The name a task was planned to have is not reserved. When someone else's
+/// branch has it by the time a worker takes the task over, the task's prompt
+/// is not sent there.
+#[test]
+fn a_task_taken_over_never_goes_on_with_someone_elses_branch() {
+    use branchyard::Activity;
+    use branchyard_server::store::{OperationStore as _, SqliteStore, Worker};
+    let f = Fixture::new();
+    // One slot, so that the second task is admitted and not started.
+    let (mut first, url) = spawn_with(&f, "60", &["--max-running", "1"]);
+    let client = Client::new(&url, TOKEN).unwrap();
+    let repo = client.repo("app");
+    repo.submit_task(&task("HANG", "busy"), &new_key()).unwrap();
+    wait::until("the turn to start", || started(&client, "app", "busy"));
+    let request = branchyard_client::api::TaskRequest {
+        auto_resume: 1,
+        ..task("WRITE mine.txt=1", "taken")
+    };
+    let planned = repo.submit_task(&request, &new_key()).unwrap();
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    // The worker that claimed it died before it made anything...
+    let store = SqliteStore::open(f.data.join("state.db"), None).unwrap();
+    let dead = Worker {
+        id: "dead".into(),
+        host: "elsewhere".into(),
+        ..Worker::current()
+    };
+    store.reset().unwrap();
+    let lease = Duration::from_millis(1);
+    let claim = std::iter::from_fn(|| store.claim(&dead, &["app".into()], &[], lease).unwrap())
+        .find(|claim| claim.operation.operation.id == planned.id)
+        .unwrap();
+    let mut running = claim.operation.clone();
+    running.operation.state = OperationState::Running;
+    assert!(store.start(&dead, claim.fence, &running, lease).unwrap());
+    drop(store);
+    // ...and a person made a branch of that name meanwhile.
+    let yard = branchyard::Yard::open(&f.root).unwrap();
+    yard.task("WRITE theirs.txt=1")
+        .harness("gemini-cli")
+        .command([fake_agent().display().to_string()])
+        .policy(branchyard::Policy::allow_all())
+        .name("taken")
+        .run()
+        .unwrap();
+
+    let (mut second, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let ended = client.wait(&planned.id).unwrap();
+    assert_eq!(ended.state, OperationState::Interrupted, "{ended:?}");
+    let why = ended.error.unwrap().message;
+    assert!(
+        why.contains("taken is not the branch it was planned to make"),
+        "{why}"
+    );
+    let log = yard.branch("taken").unwrap().events().unwrap();
+    let asked = log
+        .iter()
+        .filter(|e| matches!(e.activity, Activity::Prompt(_)));
+    assert_eq!(asked.count(), 1, "only its own prompt");
+    let (code, _, _) = stop(&mut second, "INT", Duration::from_secs(20));
     assert_eq!(code, Some(0));
 }

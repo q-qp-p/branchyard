@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use crate::worktree_list::WorktreeEntry;
 use crate::BranchName;
 
 /// Variables that would redirect git away from the directory we pass. They
@@ -407,51 +408,12 @@ pub(crate) fn is_object_id(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// One entry of `git worktree list --porcelain -z`.
-#[derive(Debug)]
-pub(crate) struct WorktreeEntry {
-    pub path: PathBuf,
-    pub branch: Option<String>,
-    pub bare: bool,
-    pub prunable: bool,
-}
-
+/// The worktrees of the repository at `dir`, the main one first.
 pub(crate) fn worktrees(dir: &Path) -> Result<Vec<WorktreeEntry>, GitError> {
     let out = Git::new(dir)
         .args(["worktree", "list", "--porcelain", "-z"])
-        .run()?;
-    let mut entries = Vec::new();
-    let mut current: Option<WorktreeEntry> = None;
-    for field in out.split('\0') {
-        if field.is_empty() {
-            entries.extend(current.take());
-            continue;
-        }
-        let (key, value) = field.split_once(' ').unwrap_or((field, ""));
-        if key == "worktree" {
-            entries.extend(current.take());
-            current = Some(WorktreeEntry {
-                path: PathBuf::from(value),
-                branch: None,
-                bare: false,
-                prunable: false,
-            });
-            continue;
-        }
-        let Some(entry) = current.as_mut() else {
-            return Err(GitError::Parse(format!(
-                "worktree field before path: {field}"
-            )));
-        };
-        match key {
-            "branch" => entry.branch = Some(value.to_owned()),
-            "bare" => entry.bare = true,
-            "prunable" => entry.prunable = true,
-            _ => {}
-        }
-    }
-    entries.extend(current);
-    Ok(entries)
+        .run_bytes()?;
+    crate::worktree_list::parse(&out).map_err(GitError::Parse)
 }
 
 /// The branch checked out in the working tree at `dir` (such as `main`),

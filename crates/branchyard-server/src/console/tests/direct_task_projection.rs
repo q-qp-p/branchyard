@@ -430,6 +430,67 @@ async fn queued_direct_tasks_recheck_the_admitting_principal_and_preset() {
     }
 }
 
+/// A branch that a worker made before it died is bound to its operation by
+/// the worker that takes it over, so its preset's values stay hidden; one
+/// that is not the operation's own is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_takeover_binds_the_branch_the_dead_worker_made() {
+    for (theirs, asked) in [("WRITE a.txt=1", true), ("WRITE theirs.txt=1", false)] {
+        let (fixture, _repo, projection) = configured_fixture();
+        let request = TaskRequest {
+            prompt: "WRITE a.txt=1".into(),
+            name: Some("made".into()),
+            preset: Some("pool".into()),
+            auto_resume: 1,
+            ..Default::default()
+        };
+        let repo = &fixture.app.repos["code"];
+        let (mut operation, _) = crate::api::admit_task(
+            &fixture.app,
+            repo,
+            &Caller::new(Principal::default_for("developer")),
+            None,
+            request.clone(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        repo.yard
+            .task(theirs)
+            .options(branchyard::TaskOptions {
+                name: Some("made".into()),
+                harness: Some("gemini-cli".into()),
+                command: Some(vec![branchyard_testkit::fake_agent_here()
+                    .display()
+                    .to_string()]),
+                policy: branchyard::Policy::allow_all(),
+                ..Default::default()
+            })
+            .run()
+            .unwrap();
+        operation.resumes = 1;
+        let stored: StoredOperation = serde_json::from_value(json!({
+            "operation":operation, "principal":Principal::default_for("developer"),
+            "tenant":"default", "projection":projection, "creates":["made"]
+        }))
+        .unwrap();
+        let work = crate::work::Work::Task {
+            request,
+            trigger: None,
+        }
+        .to_value()
+        .unwrap();
+        let finished = crate::work::AppExecutor(fixture.app.clone()).execute(&stored, &work);
+        assert_eq!(finished.result.is_ok(), asked, "{:?}", finished.result);
+        let task = branchyard::tasks::task_of(repo.yard.root(), "made")
+            .unwrap()
+            .unwrap();
+        let bound = finished.projection_tasks.get("made");
+        assert_eq!(bound, asked.then_some(&task.id));
+    }
+}
+
 /// Read only through the feed head announced at connection time. A refused
 /// operation must not cause this body to end before unrelated entries arrive.
 async fn feed_through_head(

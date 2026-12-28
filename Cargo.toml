@@ -28,8 +28,9 @@ members = [
     "crates/branchyard-workspace",
     "crates/branchyard-workspace-hack",
 ]
-# A [patch.crates-io] crate, not a member (see the patch at the end).
-exclude = ["patches/zstd-0.13"]
+# A [patch.crates-io] crate, not a member (see the patch at the end), and the
+# fuzz targets, a workspace of their own that needs a nightly compiler.
+exclude = ["patches/zstd-0.13", "fuzz"]
 resolver = "2"
 
 [workspace.metadata.cargo-machete]
@@ -98,6 +99,8 @@ webpki-roots = "1"
 # "Lints and the ratchet".
 [workspace.lints.rust]
 unused_must_use = "deny"
+# Set by Kani and by cargo-fuzz (docs/ci-gates.md, "Fuzzing").
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 let_underscore_must_use = "deny"

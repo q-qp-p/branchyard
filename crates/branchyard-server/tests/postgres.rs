@@ -464,6 +464,68 @@ fn an_expired_claim_is_taken_over_and_a_started_operation_is_not_run_again() {
     );
 }
 
+/// `auto_resume` across two servers on one database: the one running a send
+/// is killed in the middle of its turn, and everything it held reads as held
+/// on another host. The other server goes on with the send once both leases
+/// have lapsed, not before, and it alone.
+#[test]
+fn a_send_whose_server_died_on_another_host_is_gone_on_with() {
+    let Some(url) = database() else { return };
+    let f = Fixture::new();
+    let mark = f.dir.join("mark");
+    let (mut first, address) = common::spawn_with(&f, "60", &["--database", &url]);
+    let client = branchyard_client::Client::new(&address, common::TOKEN).unwrap();
+    run(&client, &task("WRITE a.txt=1", "far"));
+    let prompt = format!(
+        "SH echo here >> kept.txt; test -e '{}' || exec sleep 600",
+        mark.display()
+    );
+    let request = SendRequest {
+        prompt: prompt.clone(),
+        policy: branchyard_client::api::PolicySpec::allow_all(),
+        auto_resume: 1,
+        ..SendRequest::default()
+    };
+    let sent = client
+        .repo("app")
+        .send("far", &request, &new_key())
+        .unwrap();
+    let kept = f.root.join(".branchyard/worktrees/far/kept.txt");
+    wait::until("the send's turn to work", || kept.exists());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let lapses = branchyard_support::time::now_ms() + 2000;
+    let mut db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let expires = i64::try_from(lapses).unwrap();
+    for table in ["by_processes", "by_leases", "by_operation_queue"] {
+        let moved = db.execute(&format!("UPDATE {table} SET host = 'elsewhere'"), &[]);
+        assert!(moved.unwrap() > 0, "{table}");
+    }
+    for set in [
+        "UPDATE by_leases SET expires_ms = $1 WHERE owner IS NOT NULL",
+        "UPDATE by_operation_queue SET lease_until = to_timestamp($1::bigint / 1000.0)",
+    ] {
+        assert_eq!(db.execute(set, &[&expires]).unwrap(), 1, "{set}");
+    }
+    std::fs::write(&mark, "").unwrap();
+
+    let mut config = f.config();
+    config.database = Some(url.clone());
+    let mut worker = second(&f, &config, "worker");
+    worker.worker_only = true;
+    let server = Server::start(config);
+    let _worker = Server::start(worker);
+    let client = server.client();
+    let done = await_operation(&client, &sent.id);
+    assert_eq!(done.state, OperationState::Succeeded, "{done:?}");
+    assert_eq!(done.resumes, 1);
+    let now = branchyard_support::time::now_ms();
+    assert!(now >= lapses, "taken over {} ms early", lapses - now);
+    // The task, the send, and the send once more.
+    assert_eq!(prompts(&client, "far"), 3);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "here\nhere\n");
+}
+
 #[test]
 fn a_failed_queue_write_rolls_the_admission_back() {
     let Some(url) = database() else { return };
@@ -671,6 +733,7 @@ fn stored(id: &str, tenant: &str, lock: &str, creates: &[&str]) -> StoredOperati
             requires: Vec::new(),
             waiting: None,
             priority: 0,
+            resumes: 0,
         },
         idempotency: Some(Idempotency {
             caller: format!("{tenant}/ci"),

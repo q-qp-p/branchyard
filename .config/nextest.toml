@@ -2,6 +2,15 @@
 # tests (docs/ci-gates.md): a process per test, and every binary's tests in
 # one pool of threads, where `cargo test` runs the binaries one after another.
 
+# Each test of the fault sweep runs up to four engines of its own at once, so
+# two of them fill a four-core runner.
+[test-groups]
+fault-sweep = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "package(=branchyard) & test(/^fault_sweep::/)"
+test-group = "fault-sweep"
+
 [profile.ci]
 fail-fast = false
 # A test that passes on a second try is a flake to fix; a retry would turn

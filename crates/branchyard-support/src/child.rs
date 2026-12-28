@@ -128,12 +128,18 @@ pub const GIT_INERT_ARGS: &[&str] = &[
     "protocol.ext.allow=never",
 ];
 
+/// Everything git writes to a repository reaches the disk before it returns:
+/// objects, references and the index. By default git leaves loose objects
+/// and references to the operating system, so that a power cut could take a
+/// commit the engine has already recorded, or empty the branch it merged to.
+pub const GIT_DURABLE_ARGS: &[&str] = &["-c", "core.fsync=all"];
+
 /// `command("git")` with [`GIT_INERT_ARGS`] prepended before any caller
 /// argument, so repository configuration in a harness-writable worktree
-/// cannot execute a program on the host.
+/// cannot execute a program on the host, and [`GIT_DURABLE_ARGS`].
 pub fn git_command() -> Command {
     let mut cmd = command("git");
-    cmd.args(GIT_INERT_ARGS);
+    cmd.args(GIT_INERT_ARGS).args(GIT_DURABLE_ARGS);
     cmd
 }
 
@@ -159,6 +165,8 @@ mod tests {
                 "core.pager=cat",
                 "-c",
                 "protocol.ext.allow=never",
+                "-c",
+                "core.fsync=all",
                 "status",
                 "--porcelain",
             ]

@@ -29,11 +29,14 @@ use serde_json::Value;
 
 use crate::engine::{self, Driven, End, STEP_START, STEP_SUBMIT, STEP_TURN_END};
 use crate::record::{self, Recorder};
-use crate::state::{Lease, LeaseRow, Record, Taken, LEASE_TTL};
+use crate::state::{Begun, Ending, Fence, Lease, LeaseRow, Record, Taken, LEASE_TTL};
 use crate::{
-    placement, proc, Activity, BranchStatus, Error, Event, NativeSession, RecordedEvent, Recovery,
-    Yard,
+    placement, proc, run, Activity, BranchStatus, CutOff, Error, Event, NativeSession,
+    RecordedEvent, Recovery, Yard,
 };
+
+/// The journaled step that says a turn's recovery was begun before.
+const STEP_RECOVERY: &str = "recovery";
 
 /// Recover every branch that needs it. A branch that cannot be recovered
 /// does not stop the others; the first such error is returned after all
@@ -107,6 +110,18 @@ pub(crate) fn stale(yard: &Yard, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// [`Yard::cut_off`].
+pub(crate) fn cut_off(yard: &Yard, name: &str) -> Result<CutOff, Error> {
+    settle(yard, name)?;
+    let record = yard.store().read(name)?;
+    Ok(match record.retry {
+        _ if record.info.status == BranchStatus::Running => CutOff::Running,
+        None => CutOff::Ended,
+        Some(_) if record.stopped => CutOff::Stopped,
+        Some(prompt) => CutOff::Prompt(prompt),
+    })
+}
+
 /// Settle `name` if no live engine is running its turn: a lease a stopped
 /// engine left, or a `running` record no engine holds a lease for. Nothing
 /// happens while a live engine, in any process, holds its lease.
@@ -141,7 +156,17 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         // Another engine recovered or renewed it first.
         return Ok(None);
     };
-    let lease = Lease::new(store.clone(), fence.clone())?;
+    let mut lease = Lease::new(store.clone(), fence.clone())?;
+    // A recovery that fails is made again from the journal by the next one,
+    // once: a branch that cannot be recovered at all is released, so that it
+    // does not keep the repository from opening.
+    lease.leave_to_recovery();
+    let backend = store.backend();
+    let begun = backend.begin_step(&fence, row.turn, STEP_RECOVERY, &serde_json::json!({}))?;
+    let first = matches!(begun, Begun::Fresh);
+    if !first {
+        lease.release_if_dropped();
+    }
     let mut previous_fence = fence.clone();
     previous_fence.generation = row.generation;
     let _capture_cleanup = crate::contract::capture::staging_cleanup(yard, &previous_fence);
@@ -156,6 +181,7 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             killed.extend(proc::kill_group(process.pgid, &process.start));
         }
     }
+    record.stopped = store.backend().cancel_requested(&previous_fence)?.is_some();
     let steps = store.backend().steps(&row.branch, row.turn)?;
     let step = |name: &str| steps.iter().find(|s| s.step == name);
     // A rewind is finished from its journaled intent, never left half-done.
@@ -163,6 +189,25 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         let recovery = crate::checkpoint::recover(yard, lease, record, &rewind.intent, why)?;
         crate::graph::settled(yard, &row.branch, None);
         return Ok(Some(recovery));
+    }
+    // Held for a merge, a removal or another step outside any turn. That step
+    // says itself how it is made again; the branch is as its last turn or
+    // that step left it, and nothing of it was cut off.
+    let turn = [run::STEP_CREATE, STEP_START, STEP_SUBMIT, STEP_TURN_END];
+    if record.info.status != BranchStatus::Running && turn.iter().all(|name| step(name).is_none()) {
+        let reason = format!("{why}, outside any turn: the branch is as it was left");
+        let recovered = Activity::Recovered {
+            reason: reason.clone(),
+            killed: killed.clone(),
+        };
+        lease.finish(&Ending::changed(&record, &record.info.status).after(recovered))?;
+        crate::graph::settled(yard, &row.branch, None);
+        return Ok(Some(Recovery {
+            branch: row.branch.clone(),
+            status: record.info.status,
+            reason,
+            killed,
+        }));
     }
     // What carries the start's marker: a harness spawned just before the
     // engine stopped, whose pid was never recorded, and anything that left
@@ -180,6 +225,25 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
                 }
             }
         }
+    }
+    // The worktree was never finished: nothing ran, and what is there is
+    // part of a checkout. Undone, not snapshotted, and made again by the
+    // branch's next turn.
+    let unfinished = match step(run::STEP_CREATE) {
+        Some(create) => create.outcome.is_none(),
+        None => {
+            record.info.turns == 0
+                && record.info.candidate.is_none()
+                && !record.info.worktree.exists()
+        }
+    };
+    if unfinished {
+        return never_made(yard, lease, record, why, killed).map(Some);
+    }
+    // Files the turn wrote, or git checked out, may not have reached the disk.
+    let restarted = proc::restarted_since(&row.host);
+    if restarted {
+        run::restore_unsynced(yard, &record, &fence, None)?;
     }
     // Setup cut short: the record still says it is not ready, so the
     // branch's next turn runs it again from the start.
@@ -205,14 +269,24 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
     {
         sandbox.push_str(&format!("; {done}"));
     }
-    let ended = step(STEP_TURN_END).and_then(|s| {
+    // A turn that had ended is recorded from its worktree, unless that may
+    // have lost what the turn wrote before it was committed.
+    let kept = !restarted
+        || step(engine::STEP_SNAPSHOT).is_some_and(|snapshot| snapshot.outcome.is_some());
+    let ended = step(STEP_TURN_END).filter(|_| kept).and_then(|s| {
         let end = serde_json::from_value::<End>(s.outcome.clone()?).ok()?;
         let submitted = s.intent.get("submitted").and_then(Value::as_bool)?;
         Some((end, submitted))
     });
     let prompt = step(STEP_SUBMIT)
         .and_then(|s| s.intent.get("prompt")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| record.info.prompt.clone());
+        .unwrap_or_else(|| {
+            // Never submitted: what the turn was asked for, stored with its
+            // lease.
+            run::keep_first_prompt(&mut record);
+            let asked = record.retry.as_ref();
+            asked.unwrap_or(&record.info.prompt).clone()
+        });
     let cut_off = ended.is_none();
     let clock = store.backend().clock_ms()?;
     let late = row
@@ -220,6 +294,10 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         .filter(|deadline| *deadline <= clock)
         .map(|_| "; its max_duration deadline had passed")
         .unwrap_or_default();
+    let late = match restarted {
+        true => format!("{late}; the machine stopped too, so files written last may be empty"),
+        false => late.to_owned(),
+    };
     // A turn whose prompt was submitted and whose end is unknown.
     let lost = ended.is_none() && step(STEP_SUBMIT).is_some();
     let before = record.info.candidate.as_ref().map(|c| c.commit.clone());
@@ -229,6 +307,20 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             submitted,
             format!("{why}; the turn had ended, and recovery recorded its result{late}{sandbox}"),
         ),
+        None if step(STEP_SUBMIT).is_some() && step(STEP_TURN_END).is_some() && !kept => {
+            let reason = format!(
+                "{why}; the turn had ended, and its work was not committed. \
+                 `by send {} --retry` submits its prompt again{late}{sandbox}",
+                row.branch
+            );
+            (
+                End::Lost {
+                    reason: reason.clone(),
+                },
+                true,
+                reason,
+            )
+        }
         None if step(STEP_SUBMIT).is_some() => {
             let reason = format!(
                 "{why}; the prompt had been submitted and the turn's outcome is unknown. \
@@ -303,6 +395,10 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         Ok(())
     })();
     if let Err(error) = finished {
+        if first && matches!(error, Error::State(_)) {
+            // The store's failure, not the turn's.
+            return Err(error);
+        }
         record.info.status = BranchStatus::Failed {
             reason: format!("recovery could not finish the turn: {error}"),
         };
@@ -348,6 +444,63 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
         reason,
         killed,
     }))
+}
+
+/// Settle a branch whose engine stopped before its worktree was made.
+fn never_made(
+    yard: &Yard,
+    lease: Lease,
+    mut record: Record,
+    why: &str,
+    killed: Vec<u32>,
+) -> Result<Recovery, Error> {
+    let store = yard.store();
+    let name = record.info.name.clone();
+    run::unmake(yard, &record)?;
+    let reason = format!(
+        "{why} before its worktree was made; the turn never ran: `by send {name} --retry` makes \
+         it and runs its prompt"
+    );
+    run::keep_first_prompt(&mut record);
+    record.info.status = BranchStatus::Interrupted;
+    let mut recorder = Recorder::fenced(&store, lease.fence(), None);
+    recorder.record(Activity::Recovered {
+        reason: reason.clone(),
+        killed: killed.clone(),
+    })?;
+    recorder.finish(lease, &record)?;
+    crate::graph::settled(yard, &name, None);
+    Ok(Recovery {
+        branch: name,
+        status: record.info.status,
+        reason,
+        killed,
+    })
+}
+
+/// Settle the turn of `fence`, whose own engine is alive but could not go on
+/// with it because of `error` (a full disk, a store that did not answer), as
+/// if that engine had died: its prompt may have been submitted, so what is
+/// known comes from its journal and nothing else. The lease is still held in
+/// the store ([`Lease::hand_over`]); if this fails too, it lapses, and the
+/// next look at the branch recovers it.
+pub(crate) fn unrecorded(
+    yard: &Yard,
+    fence: &Fence,
+    error: &Error,
+) -> Result<Option<Recovery>, Error> {
+    let leases = yard.store().backend().leases()?;
+    match leases
+        .iter()
+        .find(|row| row.branch == fence.branch && row.generation == fence.generation)
+    {
+        Some(row) => lease(
+            yard,
+            row,
+            &format!("its engine could not record the turn ({error})"),
+        ),
+        None => Ok(None),
+    }
 }
 
 /// A delegated child whose lost turn left work in its worktree comes back
@@ -442,14 +595,16 @@ fn unowned(yard: &Yard, mut record: Record) -> Result<Option<Recovery>, Error> {
                   earlier version of Branchyard, or its engine failed without settling it. What \
                   its last turn did is unknown; nothing was submitted again"
         .to_owned();
+    let seen = record.clone();
     record.info.status = BranchStatus::Interrupted;
+    run::keep_first_prompt(&mut record);
     if record.info.session.is_none() {
         record.info.session = last_session(yard, &record.info.name).map(|s| s.to_string());
     }
-    let lease = match store.acquire(&record) {
+    let lease = match store.acquire(&seen, &record) {
         Ok(Taken::Granted(lease)) => lease,
         // An engine started a turn on it meanwhile.
-        Ok(Taken::Stale) | Err(Error::Running(_)) => return Ok(None),
+        Ok(Taken::Stale | Taken::Changed) | Err(Error::Running(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
     let fence = lease.fence().clone();

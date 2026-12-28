@@ -59,6 +59,12 @@ TOOLS = {
         "223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc",
         "cargo-nextest",
     ),
+    # The same release for Apple silicon and Intel; nightly.yml's `macos` job. Bump the two together.
+    "cargo-nextest-macos": (
+        f"{RELEASES}/nextest-rs/nextest/releases/download/cargo-nextest-0.9.148/cargo-nextest-0.9.148-universal-apple-darwin.tar.gz",
+        "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b",
+        "cargo-nextest",
+    ),
 }
 
 

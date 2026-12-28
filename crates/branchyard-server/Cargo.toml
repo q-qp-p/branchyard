@@ -146,6 +146,10 @@ name = "precheck_token"
 path = "tests/precheck_token.rs"
 
 [[test]]
+name = "resume"
+path = "tests/resume.rs"
+
+[[test]]
 name = "server_config_schema"
 path = "tests/server_config_schema.rs"
 

@@ -34,8 +34,7 @@ use branchyard_workspace::Git;
 
 use super::large::{self, At, ChunkStore, Large, Pointer, DEFAULT_THRESHOLD};
 use super::{Task, TaskFiles, TaskView, LEAVE_OUT, TASK_DIR};
-use crate::{Activity, BranchStatus, Error, RecordedEvent, Yard};
-use branchyard_support::time::now_ms;
+use crate::{BranchStatus, Error, Yard};
 
 /// Where the folder is known to be.
 pub(crate) const FOLDER_REF: &str = "refs/branchyard/folder";
@@ -391,14 +390,10 @@ pub(super) fn initialize(reservation: &super::TaskReservation) -> Result<(Task, 
             )?,
             None => {
                 write_ignores(&git_dir, None)?;
-                let empty = Git::new(&git_dir)
-                    .args(["mktree"])
-                    .stdin(Vec::new())
-                    .run()
-                    .map_err(git_err)?;
+                let empty = branchyard_workspace::mktree(&git_dir, []).map_err(git_err)?;
                 commit(
                     &git_dir,
-                    empty.trim(),
+                    &empty,
                     &[],
                     &format!("{title}\n\nA task with no files.\n"),
                 )?
@@ -661,17 +656,11 @@ fn merge(root: &Path, main: &str, head: &str, attempt: &str) -> Result<String, E
                 input.extend_from_slice(entry.as_bytes());
                 input.push(0);
             }
-            let tree = Git::new(root)
-                .args(["mktree", "-z"])
-                .stdin(input)
-                .run()
+            let tree = branchyard_workspace::mktree(root, input).map_err(git_err)?;
+            let merged = commit(root, &tree, &[main, head], &format!("Accept {attempt}\n"))?;
+            branchyard_workspace::sync_new_objects(root, &merged, &[main, head])
                 .map_err(git_err)?;
-            commit(
-                root,
-                tree.trim(),
-                &[main, head],
-                &format!("Accept {attempt}\n"),
-            )
+            Ok(merged)
         }
         Some(1) => Err(Error::Conflict {
             files: conflicts.into_iter().filter(|p| !ours(p)).collect(),
@@ -715,11 +704,7 @@ fn finish(
             target: "main".into(),
             commit: journal.new.clone(),
         };
-        let event = RecordedEvent {
-            at_ms: now_ms(),
-            activity: Activity::Status(record.info.status.clone()),
-        };
-        lease.finish(Some(&record), Some(&event))?;
+        lease.finish(&crate::state::Ending::settled(&record))?;
     }
     branchyard_support::cleanup_file(journal_path(owned));
     Ok(())

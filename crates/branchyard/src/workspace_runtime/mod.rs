@@ -61,10 +61,10 @@ impl Yard {
     /// leases are refused, not recovered by replaying an uncertain model turn.
     pub fn workspace_runtime(&self, branch: &str) -> Result<WorkspaceRuntime, Error> {
         let store = self.store();
-        let record = store.read(branch)?;
-        let lease = match store.acquire(&record)? {
+        let (record, taken) = store.hold(branch)?;
+        let lease = match taken {
             Taken::Granted(lease) => lease,
-            Taken::Stale => return Err(Error::Unsupported(
+            Taken::Stale | Taken::Changed => return Err(Error::Unsupported(
                 "the branch has a stale execution lease; recover it before opening its workspace"
                     .into(),
             )),
@@ -218,7 +218,7 @@ impl WorkspaceRuntime {
                 Some(lease.fence()),
             )?;
         }
-        lease.finish(None, None)?;
+        lease.release()?;
         if let Some(error) = transfer_error {
             return Err(Error::State(error));
         }

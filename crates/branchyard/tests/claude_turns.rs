@@ -12,12 +12,15 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use branchyard::{
     models, Activity, BranchStatus, Budget, Envelope, Policy, Provisioning, RecordedEvent, Spawn,
     StallAction, TaskOptions,
 };
+use branchyard_support::time::now_ms;
 use branchyard_testkit::wait;
 use common::{fake_agent, Fixture};
 use serde_json::json;
@@ -96,6 +99,54 @@ fn warnings(f: &Fixture, name: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Claude Code says nothing between its handshake and the prompt, and takes a
+/// while to answer it. Its silence begins with the prompt: what the engine
+/// did in between, on a disk however slow, is not part of it.
+#[test]
+fn a_silence_begins_when_the_prompt_was_sent() {
+    let f = Fixture::new();
+    let quiet = STAND_IN.replace(
+        "read -r prompt\n",
+        "read -r prompt\nread -r line; reply \"$line\"; exit 0\n",
+    );
+    assert_ne!(quiet, STAND_IN);
+    let mut options = stand_in(&f, "");
+    options.command = Some(vec!["sh".into(), "-c".into(), quiet]);
+    let sent = Arc::new(AtomicU64::new(0));
+    let sending = sent.clone();
+    options.observer = Some(Arc::new(move |event| {
+        // The engine is about to send it, later than the handshake.
+        if matches!(event.activity, Activity::Prompt(_)) {
+            let handshake = now_ms();
+            wait::until("a later moment", || now_ms() > handshake);
+            sending.store(now_ms(), Ordering::SeqCst);
+        }
+    }));
+    let branch = f
+        .yard
+        .task("go")
+        .options(options)
+        .name("silent")
+        .budget(
+            Budget::default()
+                .stall_after(Duration::from_millis(150))
+                .stall_action(StallAction::Interrupt),
+        )
+        .run()
+        .unwrap();
+    let events = branch.events().unwrap();
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent > 0, "{events:?}");
+    let since = events.iter().find_map(|e| match e.activity {
+        Activity::Stalled { since_ms } => Some(since_ms),
+        _ => None,
+    });
+    assert!(
+        since.is_some_and(|since| since >= sent),
+        "{since:?} {events:?}"
+    );
 }
 
 /// Claude Code waits for its background tasks before it exits; asked to

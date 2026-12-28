@@ -1344,24 +1344,30 @@ mod tests {
 
     #[test]
     fn a_linked_or_non_utf8_skill_refuses_the_set_and_a_loose_one_is_skipped() {
-        use std::os::unix::ffi::OsStrExt;
         let dir = repo();
         let root = dir.path();
         skill(root, "a", "A.");
-        let loose = std::ffi::OsStr::from_bytes(b".agents/skills/notes/caf\xe9.md");
-        std::fs::create_dir_all(root.join(".agents/skills/notes")).unwrap();
-        std::fs::write(root.join(loose), "not a skill").unwrap();
         commit(root);
+        // Straight into the index: macOS has no file of such a name, and a
+        // commit made elsewhere may.
+        let add = |path: &[u8]| {
+            let blob = git(root, &["hash-object", "-w", ".agents/skills/a/SKILL.md"]);
+            let entry = [format!("100644 {blob}\t").as_bytes(), path, b"\0"].concat();
+            Git::new(root)
+                .args(["update-index", "-z", "--index-info"])
+                .stdin(entry)
+                .run()
+                .unwrap();
+            git(root, &["commit", "-q", "-m", "c"]);
+        };
+        add(b".agents/skills/notes/caf\xe9.md");
         assert_eq!(
             found(root, "HEAD").skills.len(),
             1,
             "a loose path is skipped"
         );
-        let inside = std::ffi::OsStr::from_bytes(b".agents/skills/a/caf\xe9.md");
-        std::fs::write(root.join(inside), "in a skill").unwrap();
-        commit(root);
+        add(b".agents/skills/a/caf\xe9.md");
         assert!(refused(root).contains("skill a: the path"));
-        std::fs::remove_file(root.join(inside)).unwrap();
         std::os::unix::fs::symlink("a", root.join(".agents/skills/b")).unwrap();
         commit(root);
         assert!(refused(root).contains(".agents/skills/b is a symbolic link"));

@@ -11,7 +11,7 @@
 
 use crate::ops;
 use crate::record::Recorder;
-use crate::state::{Record, Store};
+use crate::state::{Ending, Record, Store};
 use crate::{Activity, Branch, BranchStatus, Error, Event, LifecycleState, Yard};
 
 /// Events read per page while looking back through a log.
@@ -108,7 +108,7 @@ impl Yard {
         }
         // Released without a status event: parking is not a turn, so it
         // must not read as one the next time the log is looked at.
-        lease.finish(None, None)?;
+        lease.release()?;
         Ok(Parked { released: said })
     }
 
@@ -146,6 +146,7 @@ impl Branch {
         let name = &self.info().name;
         let store = self.yard.store();
         let (mut record, lease) = ops::hold(&self.yard, name)?;
+        let was = record.info.status.clone();
         let resting = resting_of(&store, &record)?;
         refuse_unless_resting(name, &resting)?;
         // The kept sandbox holds the old conversation's state.
@@ -167,7 +168,7 @@ impl Branch {
         for activity in released {
             recorder.record(activity)?;
         }
-        lease.finish(Some(&record), None)?;
+        lease.finish(&Ending::changed(&record, &was))?;
         Ok(())
     }
 }

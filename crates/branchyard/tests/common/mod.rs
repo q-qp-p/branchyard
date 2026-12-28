@@ -149,6 +149,17 @@ pub fn edit_record(root: &Path, name: &str, edit: impl FnOnce(&mut serde_json::V
     .unwrap();
 }
 
+/// Whether `answer`, an echoed prompt, names the turn's tools: by the path
+/// of their index, or in the words used when that path is too long for the
+/// line (macOS's temporary directories).
+pub fn names_its_tools(answer: &str) -> bool {
+    let index = [
+        "/.branchyard/tools/INDEX.md",
+        "INDEX.md in .branchyard/tools of your home",
+    ];
+    index.iter().any(|named| answer.contains(named)) && answer.contains("bin/tools search")
+}
+
 /// A branch's stored record, as JSON.
 pub fn stored_record(root: &Path, name: &str) -> serde_json::Value {
     let db = rusqlite::Connection::open(root.join(".branchyard/state.db")).unwrap();

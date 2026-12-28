@@ -46,9 +46,8 @@ use crate::delegation::Delegate;
 use crate::projection::lock;
 use crate::record::Recorder;
 use crate::review::Verdict;
-use crate::state::{Record, Store};
-use crate::{git, Activity, BranchStatus, CandidateInfo, Error, RecordedEvent, TaskOptions, Yard};
-use branchyard_support::time::now_ms;
+use crate::state::{Ending, Record, Store};
+use crate::{git, Activity, BranchStatus, CandidateInfo, Error, TaskOptions, Yard};
 
 /// Turns the engine sends one child to make its work land before it leaves
 /// the child for its parent.
@@ -182,7 +181,7 @@ fn sweep(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Result<bool,
         Err(error) => return Err(error),
     };
     if !receiving(&held) {
-        lease.finish(None, None)?;
+        lease.release()?;
         return Ok(false);
     }
     let landed = land(yard, &held, given);
@@ -191,27 +190,18 @@ fn sweep(yard: &Yard, parent: &str, given: Option<&TaskOptions>) -> Result<bool,
     let moved = match refreshed(yard, &held) {
         Ok(moved) => moved,
         Err(error) => {
-            lease.finish(None, None)?;
+            lease.release()?;
             return Err(error);
         }
     };
     match moved {
         Some((record, candidate)) => {
             // An idle branch that had nothing to integrate has now.
-            if record.info.status != held.info.status {
-                let status = RecordedEvent {
-                    at_ms: now_ms(),
-                    activity: Activity::Status(record.info.status.clone()),
-                };
-                store.append(parent, &status, Some(lease.fence()))?;
-            }
-            let event = RecordedEvent {
-                at_ms: now_ms(),
-                activity: Activity::Snapshot(candidate),
-            };
-            lease.finish(Some(&record), Some(&event))?;
+            lease.finish(
+                &Ending::changed(&record, &held.info.status).after(Activity::Snapshot(candidate)),
+            )?;
         }
-        None => lease.finish(None, None)?,
+        None => lease.release()?,
     }
     landed
 }
@@ -962,7 +952,7 @@ fn update_landing(yard: &Yard, name: &str, change: impl FnOnce(&mut Landing)) ->
     let mut landing = record.landing.take().unwrap_or_default();
     change(&mut landing);
     record.landing = Some(landing);
-    lease.finish(Some(&record), None)
+    lease.finish(&Ending::settled(&record))
 }
 
 /// Record a landing on `parent`'s log, as its other delegation operations

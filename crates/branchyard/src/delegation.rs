@@ -2416,16 +2416,15 @@ pub(crate) fn start_turn(
             Ok(())
         }
         Err(error) => {
-            let store = yard.store();
-            if let Ok(mut record) = store.read(&name) {
-                record.info.status = BranchStatus::Failed {
-                    reason: format!("could not start a thread: {error}"),
-                };
-                branchyard_support::best_effort(
-                    "mark a branch failed after its thread would not start",
-                    store.write(&record),
-                );
-            }
+            branchyard_support::best_effort(
+                "mark a branch failed after its thread would not start",
+                crate::ops::hold(yard, &name).and_then(|(mut record, lease)| {
+                    record.info.status = BranchStatus::Failed {
+                        reason: format!("could not start a thread: {error}"),
+                    };
+                    lease.finish(&crate::state::Ending::settled(&record))
+                }),
+            );
             Err(Error::Io(error))
         }
     }
@@ -3723,6 +3722,7 @@ impl Local {
                 seed: None,
                 actor: self.options.actor.clone().or_else(|| caller.actor.clone()),
                 task: None,
+                asked: None,
             },
         )?;
         record.info.status = BranchStatus::Waiting;
@@ -4299,7 +4299,8 @@ impl Local {
         self.require_descendant(branch, false)?;
         let _spawning = lock(&self.yard.hub.spawning);
         let narrowed = self.reserve_again(branch)?;
-        let mut prepared = run::prepare_send(&self.yard, branch, &self.child_options(), true)?;
+        let mut prepared =
+            run::prepare_send(&self.yard, branch, prompt, &self.child_options(), true)?;
         if let Some((from, to, parent)) = narrowed {
             if let Some(limits) = prepared
                 .record
@@ -5970,6 +5971,7 @@ Checks on the merged result: \
             check_inherited: false,
             limits: None,
             retry: None,
+            stopped: false,
             command: None,
             home: None,
             cost_baseline: None,

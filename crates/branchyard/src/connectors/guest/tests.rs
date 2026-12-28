@@ -112,23 +112,15 @@ exec cat"#,
     let arguments = fs::read_to_string(scratch.join("argv")).unwrap();
     assert!(!arguments.contains("s3cr3t"), "{arguments}");
     assert!(arguments.contains("--manifest blake3:abc"), "{arguments}");
-    let pid: i32 = fs::read_to_string(scratch.join("pid"))
+    let pid: u32 = fs::read_to_string(scratch.join("pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    // A zombie is dead: only a running process counts.
-    let alive = |pid: i32| {
-        fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
-        })
-    };
-    assert!(alive(pid));
+    assert!(wait::alive(pid));
     // Dropping it, as the end of the turn does, kills the process.
     drop(proxy);
-    wait::until("the proxy to be gone", || !alive(pid));
+    wait::gone(pid);
 }
 
 #[test]

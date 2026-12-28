@@ -125,6 +125,13 @@ impl Live {
             .next("add --remote URL, or drop --require-label")
             .into());
         }
+        if task.auto_resume > 0 {
+            return Err(Report::usage(
+                "--auto-resume is done by a server's workers, and this command runs here",
+            )
+            .next("add --remote URL, or drop it and use by send BRANCH --retry after a crash")
+            .into());
+        }
         if task.priority.is_some() {
             return Err(Report::usage(
                 "--priority orders a server's queue, and this command runs here",

@@ -155,6 +155,7 @@ fn run_takes_every_task_option() {
             issue: None,
             pr: None,
             require_labels: Vec::new(),
+            auto_resume: 0,
             env: None,
             priority: None,
             auto: false,
@@ -982,6 +983,15 @@ fn delegation_commands_parse_with_optional_branches() {
     ] {
         assert_eq!(task(line).require_labels, ["gpu", "linux"], "{line}");
     }
+    for line in [
+        "run go --auto-resume 2",
+        "fan go --harness a,b --auto-resume 2",
+        "send b go --auto-resume 2",
+        "fork b go --auto-resume 2",
+    ] {
+        assert_eq!(task(line).auto_resume, 2, "{line}");
+    }
+    assert_eq!(task("run go").auto_resume, 0);
     for line in [
         "run go --env gke-kata",
         "fan go --harness a,b --env gke-kata",

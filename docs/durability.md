@@ -2,7 +2,7 @@
 
 Branchyard's engine keeps its state in one durable store and runs every branch operation as journaled steps under a fenced lease. A process that dies mid-turn leaves a record that the next engine to open the repository can reconcile: it kills what the dead engine left running, says truthfully what happened to the turn, and never runs the model turn again.
 
-> **Status.** Implemented in local mode and the server, and tested hermetically against a fake ACP agent: a real engine process killed with SIGKILL mid-turn and recovered, two yards on one repository, a superseded lease, replayed steps, cancellation through the SDK, `by`, HTTP and `by --remote`, steered input from another process, cursor reads, and the import of earlier state. The PostgreSQL store passes the same conformance suite as SQLite, and the engine and server tests that run on it, against PostgreSQL 16. Not yet run with a real harness, on macOS, across hosts, or under load.
+> **Status.** Implemented in local mode and the server, and tested hermetically against a fake ACP agent: a real engine process killed with SIGKILL mid-turn and recovered, two yards on one repository, a superseded lease, replayed steps, cancellation through the SDK, `by`, HTTP and `by --remote`, steered input from another process, cursor reads, and the import of earlier state. The PostgreSQL store passes the same conformance suite as SQLite, and the engine and server tests that run on it, against PostgreSQL 16. Run live on 28 December 2026 with Claude Code 2.1.358 and, for the crash and the retry, Gemini CLI 0.74.1: `by` killed mid-turn and right after a plan's approval, and a server killed mid-turn with automatic resume ([round 7](dogfood/round7/README.md)). Not done: a run on macOS, across hosts, or under load.
 
 The rules this page implements, shared with other durable agent runtimes, are listed with their tests in the [durability contract](durability-contract.md).
 
@@ -44,7 +44,7 @@ Writes run in `BEGIN IMMEDIATE` transactions, so a fence check and the write it 
 
 | Step | Turn | Intent | Outcome | On recovery |
 |---|---|---|---|---|
-| `create` | the first turn | base, worktree path | worktree, or the error | Not repeated; a branch without a worktree ends `failed` at the snapshot |
+| `create` | the first turn | base, worktree path | worktree, or the error | With no outcome recorded, what there is of the worktree, its git branch and its recorded base is removed and the branch ends `interrupted`: nothing ran, and part of a checkout is not work. Its next turn (`by send --retry`) makes the worktree again |
 | `setup` | the first, or the next after one that did not complete | copy globs, setup commands, the reserved port, and the spawn marker and host its commands run with | whether copy and setup succeeded, the files copied, the exit code | Its commands' process group and marked processes are killed; the branch ends `interrupted` and its next turn runs copy and setup again from the start ([workspace](workspace.md#durability)) |
 | `sandbox` | each, Substrate or Microsandbox | the actor's name and atespace, or the Microsandbox sandbox's name, before it is created, resumed or branched | the actor's UID, or whether the sandbox was created | A live actor's work is brought back, then the actor is deleted; the sandbox is destroyed; a kept record naming it is removed. Not when the turn had parked it (below) |
 | `sandbox_park` | each that keeps its sandbox | the sandbox to pause and record | whether it was kept | A kept sandbox stays, for the next turn ([sandbox snapshots](sandbox-snapshots.md#durability)) |
@@ -170,7 +170,7 @@ A turn with `Budget::stall_after` marks itself stalled the same way `max_duratio
 2. **Status, from the journal.**
    - `turn_end` recorded: the turn is finished as the engine would have, with the recorded snapshot if there is one, else a new snapshot. The status is the turn's own.
    - `submit` recorded, no `turn_end`: the turn counts as run, the worktree is snapshotted, and the branch ends `interrupted`: *the prompt had been submitted and the turn's outcome is unknown. It was not submitted again.*
-   - No `submit`: the branch ends `interrupted`: *… before the prompt was submitted* (or *before the harness was started*) *; the turn never ran.*
+   - No `submit`: the branch ends `interrupted`: *… before the prompt was submitted* (or *before the harness was started*, or *before its worktree was made*) *; the turn never ran.* `by send --retry` runs the prompt that turn was asked for: a send stores it with its lease, so a second turn that never ran is not retried with the first one's prompt.
 3. **Record.** An `Activity::Recovered { reason, killed }` event, then the final record and status event and the lease release, in one transaction. The branch keeps the harness session it last reported, so `send` can continue it.
 4. **Lost work.** A delegated child whose submitted turn was lost, and whose recovery snapshot holds work it wrote in that turn, ends `ready` rather than `interrupted`, that work its candidate, with a warning that the turn was interrupted and the work may be incomplete: its parent decides, and what depends on it is judged again ([task graphs](graph.md#dependencies)). A branch you started keeps `interrupted`.
 5. **What the next turn is told.** After a submitted turn is lost, its next prompt starts with a `<branchyard-recovered>` block. It opens with a note marking quoted blocks as untrusted evidence from another branch, quotes any stop reason in a nonced `<untrusted-evidence>` fence (with child status reasons neutralised inline), explains the stopped engine and failed tool requests, asks the harness to check its worktree and children, and warns that outside actions may already have happened. It also lists that incarnation's connector calls from the lost turn with their short ledger IDs and recorded outcomes. Confirmed effects happened; an unanswered call may have happened and must be checked before retrying. A reported failure does not prove that no outside action occurred. The new turn must inspect the ledger or upstream before repeating one, since a new model decision gets a new key. The block is cleared after it is submitted.
@@ -184,6 +184,41 @@ A branch whose record says `running` and whose lease is free, which only an earl
 **Dependents.** A child created `waiting` for its siblings ([task graphs](graph.md)) holds no lease and needs no recovery itself. When recovery settles a prerequisite, it looks at what depends on it: a dependent of a prerequisite that ended `interrupted` or `failed` is marked `blocked` in a compare-and-swap. Recovery starts no turn of its own, since it has no policy to run one under; a dependent whose prerequisites all settled while no engine was there to start it (its prerequisite's engine stopped after writing the result and before claiming the dependent) is started by the next wait for its parent's subtree in the process that applied its graph, by `Yard::resume_graph` (`by graph resume`), or by the recovery interval of any server or `by worker` serving the repository, all of which run it, several at once on a shared PostgreSQL database. Starting it is a claim: `waiting` to `running` with its first lease, in one transaction, so two engines never both start it; a test races six yards' `resume_graph` on one database and two servers and a worker on a 100 ms tick, and the dependent runs one turn.
 
 Nothing is ever submitted again by recovery.
+
+### An engine that cannot go on
+
+An engine can fail without dying: a full disk refuses a write, `git` fails, the store does not answer. It settles its own turn then, by the same rules:
+
+- Before `submit`, the branch ends `failed` with the reason, and its prompt is kept for `by send --retry`.
+- From `submit` on, the engine stops renewing its lease and settles the turn from its journal as recovery would, killing the harness and keeping the worktree's work. A turn whose end was already recorded finishes with its own status; any other ends `interrupted`.
+- If that cannot be written either, the lease lapses and the next look at the branch recovers it.
+
+A turn that ended and whose work could not be committed ends `failed: snapshot failed: ...`. The work is in the worktree, and the next turn's snapshot has it.
+
+### The fault sweep
+
+`crates/branchyard/src/fault_sweep.rs` runs a real engine with the fake agent and breaks it at every step, one step per run: it dies before and after each store commit and each `git` call, one commit or one `git` call fails, or the store stops taking writes from a point on. It does so for a first turn, a second turn, a merge, a planning turn and each decision about a plan. After each, one set of checks must hold: recovery settles the branch, runs nothing and has nothing left to do a second time; the record agrees with its log; the way on that the branch offers works; and merging leaves the target with the tree of a run without a fault, integrated once.
+
+At the same points it holds one engine and lets a second one act on the branch: a merge against a removal, a second merge and a new turn, and a turn against a cancel and a removal. That runs every schedule with one switch between them at those points. It also holds an engine right after each time it reads a record, which is what it takes the branch's lease with: a merge or a turn another engine makes in between must not be undone, and of two decisions on one plan only one may count.
+
+Four more sweeps use the same checks:
+
+- **Two faults.** A turn or a merge is cut off at every commit, and its recovery is cut off, or a write in it fails, at every commit of its own.
+- **PostgreSQL** (with `BY_TEST_POSTGRES_URL`, the `postgres` feature). A turn, a second turn, a merge and a decision on a plan, at every transaction, with one fault only a server has: the commit is durable and the engine is told that it failed.
+- **A sandbox provider.** A turn in a container, with every call to the Docker command line cut off before or after it, failed, or done and its answer lost. No container may be left, nor listed as running.
+- **A power cut.** After each durable commit every process is stopped, and each file of the repository goes back to what its last `fsync` left, empty if there was none.
+
+The faults exist only in the crate's unit tests; no shipped binary has them. Each check counts how often its fault fired and fails below a floor, so a sweep that stops reaching the engine is an error. Evidence: hermetic, on 28 December 2026: on SQLite, on PostgreSQL 16 on the same machine, and through a stand-in for the Docker command line. Not done: a real Docker daemon, the Agent Sandbox, Substrate and Microsandbox providers, a PostgreSQL server that is itself restarted, two switches between engines, and a real power cut. The power sweep keeps every created, renamed or removed file name, so it does not try a directory entry that was never synced.
+
+### When the power goes
+
+A process that dies loses nothing it wrote. A machine that stops loses what had not reached the disk, and git by default leaves objects and references to the operating system. The engine's own records are synced, so a record could name a commit whose file was empty, and a merge could leave the target branch empty.
+
+- Every `git` command the engine runs has `core.fsync=all`: objects, references and the index are on the disk before the engine records them. `git mktree` and `git merge-tree` do not read that setting (seen with git 2.43), so what they write is synced after them. The files that make a directory a worktree are synced when it is made.
+- Checked-out files are not synced; there are as many as the repository has. After a restart, recovery and the branch's next turn compare each file with the index: one that is shorter than git wrote it, and not modified since, is written again, and the branch's log says so.
+- A turn that had ended, but whose work was not committed when the machine stopped, ends `interrupted` and not `ready`, because files the harness wrote last may be empty. `by send --retry` submits its prompt again.
+
+After a restart the branch's lease has to run out before it is recovered, since the engine cannot tell a restarted machine from another of the same name. Your own checkout is not protected: files a merge updated there may be empty after a power cut, as after any `git pull`; `git status` shows them and `git checkout` restores them.
 
 ### Reservations
 
@@ -240,7 +275,7 @@ A store written by an earlier version with valid values reads unchanged. A row a
 
 ## Not guaranteed
 
-- **Continuing a turn.** A recovered turn is never resumed or resubmitted, and its partial work is only what the snapshot captured.
+- **Continuing a turn.** Recovery never resumes or resubmits a turn (a server does, for a task, send or fork that asked for [automatic resume](server.md#automatic-resume)), and its partial work is only what the snapshot captured.
 - **Recovery across hosts.** An engine on another host is recovered only once its lease expires (30 seconds without a heartbeat), and its processes there are not killed.
 - **Processes that leave their group and clear `BRANCHYARD_SPAWN`** from their environment, such as a daemon started with a scrubbed environment. On macOS and other systems without `/proc`, the marker is not searched for, so a harness started in the instant between its spawn and the `start` step's outcome, and processes that left its group, are not found there either.
 - **Sandboxed harnesses.** Destroying an orphaned Microsandbox sandbox was tested only against a stand-in provider and, in a build without the feature, the report that it could not be destroyed; not against Microsandbox itself. Bringing a Substrate actor's work back was tested against the fake cluster only. What comes back is the files as they were when the bridge ended the harness; work the harness had not yet written is lost, and a result is not applied over a worktree that changed since the turn began.

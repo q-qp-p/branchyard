@@ -298,13 +298,7 @@ pub(crate) fn begin(
     if goal.text.trim().is_empty() {
         return Err(Error::Unsupported("a goal needs text".into()));
     }
-    record.goal = Some(GoalState {
-        text: goal.text.trim().to_owned(),
-        rounds: goal.rounds,
-        judge: goal.judge.clone(),
-        used: 0,
-        met: None,
-    });
+    record.goal = Some(state(goal));
     let store = yard.store();
     store.write_fenced(record, fence)?;
     let judge = goal.custom.as_ref().map(|j| j.name()).or_else(|| {
@@ -325,6 +319,17 @@ pub(crate) fn begin(
         Some(fence),
     )?;
     Ok(())
+}
+
+/// `goal`, none of its rounds used.
+pub(crate) fn state(goal: &Goal) -> GoalState {
+    GoalState {
+        text: goal.text.trim().to_owned(),
+        rounds: goal.rounds,
+        judge: goal.judge.clone(),
+        used: 0,
+        met: None,
+    }
 }
 
 /// A short summary of the branch's turns: each prompt's start and each
@@ -572,7 +577,7 @@ pub(crate) fn pursue(yard: &Yard, branch: Branch, options: &TaskOptions) -> Resu
         if verdict.met {
             goal.met = Some(true);
             store.write_fenced(&record, lease.fence())?;
-            lease.finish(None, None)?;
+            lease.release()?;
             return yard.branch(&name);
         }
         if goal.used >= goal.rounds {
@@ -598,7 +603,7 @@ pub(crate) fn pursue(yard: &Yard, branch: Branch, options: &TaskOptions) -> Resu
         goal.used += 1;
         let prompt = follow_up_prompt(&goal.text, &verdict.missing);
         store.write_fenced(&record, lease.fence())?;
-        lease.finish(None, None)?;
+        lease.release()?;
         branch = crate::run::send(yard, &name, &prompt, &send_options(options))?;
     }
 }

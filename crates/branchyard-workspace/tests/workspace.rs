@@ -126,6 +126,33 @@ fn sh(script: &str, timeout: Duration) -> Check {
     }
 }
 
+/// A file system name need not be UTF-8, and git lists it as it is. One such
+/// worktree, which Branchyard did not make, used to fail every listing, and
+/// with it every operation that asks where a branch is checked out.
+#[cfg(target_os = "linux")] // Not every file system takes the name (APFS does not).
+#[test]
+fn a_worktree_at_a_path_that_is_not_utf8_does_not_hide_the_others() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let fixture = Fixture::new();
+    let kid = fixture.workspace("kid");
+    let odd = fixture.dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    let added = Command::new("git")
+        .current_dir(fixture.root())
+        .args(["worktree", "add", "-q", "-b", "theirs"])
+        .arg(&odd)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let listed: Vec<PathBuf> = fixture
+        .repo
+        .workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.path)
+        .collect();
+    assert_eq!(listed, [kid.path]);
+}
+
 #[test]
 fn branch_names_are_validated() {
     let fixture = Fixture::new();
@@ -374,6 +401,54 @@ fn a_same_size_rewrite_in_the_checkout_second_is_diffed() {
     }
 }
 
+/// A power cut leaves files git checked out empty, with the time they were
+/// written: those come back, and nothing that was changed since does.
+#[test]
+fn files_a_power_cut_emptied_are_written_again() {
+    let f = Fixture::new();
+    for name in ["lost.txt", "new\nline.txt", "edited.txt", "cleared.txt"] {
+        fs::write(f.root().join(name), "as committed\n").unwrap();
+    }
+    git(&f.root(), &["add", "."]);
+    git(&f.root(), &["commit", "-q", "-m", "more"]);
+    let ws = f.workspace("child");
+    for name in ["lost.txt", "new\nline.txt"] {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(ws.path.join(name))
+            .unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        file.set_len(0).unwrap();
+        file.set_modified(written).unwrap();
+    }
+    let index = ws
+        .path
+        .join(git(&ws.path, &["rev-parse", "--git-path", "index"]).trim());
+    let written = fs::metadata(index).unwrap().modified().unwrap();
+    let later = written + Duration::from_secs(5);
+    for (name, text) in [("edited.txt", "mine\n"), ("cleared.txt", "")] {
+        fs::write(ws.path.join(name), text).unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.path.join(name))
+            .unwrap();
+        file.set_modified(later).unwrap();
+    }
+    // Started before the index was written: nothing can have been lost.
+    let none: Vec<String> = Vec::new();
+    assert_eq!(ws.restore_unsynced(Some(0)).unwrap(), none);
+    assert_eq!(
+        ws.restore_unsynced(Some(u64::MAX)).unwrap(),
+        ["lost.txt", "new\nline.txt"]
+    );
+    let read = |name: &str| fs::read_to_string(ws.path.join(name)).unwrap();
+    assert_eq!(read("lost.txt"), "as committed\n");
+    assert_eq!(read("new\nline.txt"), "as committed\n");
+    assert_eq!(read("edited.txt"), "mine\n");
+    assert_eq!(read("cleared.txt"), "");
+    assert_eq!(ws.restore_unsynced(None).unwrap(), none);
+}
+
 #[test]
 fn snapshot_without_changes_is_none() {
     let fixture = Fixture::new();
@@ -571,10 +646,7 @@ fn an_abandoned_check_kills_its_process_group() {
     assert!(started.elapsed() < Duration::from_secs(10));
     // The background sleep, in the check's group, was killed too.
     let background = fs::read_to_string(&pid).unwrap();
-    let proc = PathBuf::from("/proc").join(background.trim());
-    wait::until("the check's background sleep to be killed", || {
-        !proc.exists() || fs::read_to_string(proc.join("stat")).is_ok_and(|s| s.contains(") Z "))
-    });
+    wait::gone(background.trim().parse::<u32>().unwrap());
     drop(merged);
     fs::remove_file(&pid).unwrap();
     fixture.assert_no_integration_worktrees();
@@ -1588,4 +1660,123 @@ fn a_detached_worktree_is_adopted_as_a_branch() {
         .unwrap()
         .is_none());
     assert!(!git(&f.root(), &["branch", "--list", "by/blocked"]).contains("blocked"));
+}
+
+/// One `by/*` worktree nobody recorded a base for (made by hand, or its key
+/// removed) is that branch's problem: every other branch's turns look
+/// themselves up, and must not fail on it.
+#[test]
+fn a_worktree_without_a_base_fails_only_its_own_lookup() {
+    let fixture = Fixture::new();
+    let healthy = fixture.workspace("healthy");
+    let bare = fixture.dir.join("by-hand");
+    git(
+        &fixture.root(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "by/hand",
+            bare.to_str().unwrap(),
+        ],
+    );
+    let found = fixture.repo.workspace(&healthy.name).unwrap().unwrap();
+    assert_eq!(found, healthy);
+    let hand: BranchName = "hand".parse().unwrap();
+    assert!(matches!(
+        fixture.repo.workspace(&hand),
+        Err(GitError::MissingBase(name)) if name == hand
+    ));
+}
+
+/// What a creation can leave behind, from the first thing it writes to the
+/// last, and what it did not make.
+#[test]
+fn an_unfinished_creation_is_undone_and_nothing_else_is() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let name: BranchName = "torn".parse().unwrap();
+    let base = fixture.repo.resolve("HEAD").unwrap();
+    let dir = fixture.dir.join("torn");
+    let at = dir.to_str().unwrap().to_owned();
+    let key = "branch.by/torn.branchyardBase";
+    let undo = || fixture.repo.undo_creation(&name, &base, &dir).unwrap();
+    let nothing_left = |what: &str| {
+        assert!(!dir.exists(), "{what}: the directory");
+        assert!(
+            fixture.repo.resolve("by/torn").is_err(),
+            "{what}: the branch"
+        );
+        let config = git(&root, &["config", "--list", "--local"]);
+        assert!(!config.contains("by/torn"), "{what}: {config}");
+        let listed = git(&root, &["worktree", "list", "--porcelain"]);
+        assert!(!listed.contains(&at), "{what}: {listed}");
+    };
+    let record = || git(&root, &["config", key, base.as_str()]);
+    let add = || git(&root, &["worktree", "add", "-q", "-b", "by/torn", &at]);
+
+    undo();
+    nothing_left("nothing was made");
+    record();
+    undo();
+    nothing_left("only the base was recorded");
+    record();
+    git(&root, &["branch", "by/torn"]);
+    fs::create_dir(&dir).unwrap();
+    undo();
+    nothing_left("no worktree was registered");
+    record();
+    add();
+    git(
+        &root,
+        &["worktree", "lock", "--reason", "initializing", &at],
+    );
+    fs::write(dir.join("half"), "a checkout cut short").unwrap();
+    undo();
+    nothing_left("the checkout was cut short");
+    record();
+    add();
+    fs::remove_file(dir.join(".git")).unwrap();
+    undo();
+    nothing_left("an earlier undo was cut short");
+    record();
+    git(&root, &["worktree", "add", "-q", "--detach", &at]);
+    undo();
+    nothing_left("a pool's worktree was moved and not switched");
+
+    // Not this creation's: files where the worktree would go, with a base
+    // recorded and without one.
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("mine"), "keep").unwrap();
+    undo();
+    record();
+    undo();
+    assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "keep");
+    fs::remove_dir_all(&dir).unwrap();
+
+    // Nor a branch that has work on it.
+    let made = fixture.repo.create_branch(&name, &base, &dir).unwrap();
+    fs::write(made.path.join("work"), "done").unwrap();
+    made.snapshot("work").unwrap().unwrap();
+    undo();
+    assert!(dir.join("work").exists());
+    assert_ne!(fixture.repo.resolve("by/torn").unwrap(), base);
+}
+
+/// `git worktree add -b` that fails once it has made the branch must not
+/// leave it: the name could never be created again.
+#[test]
+fn a_creation_that_fails_leaves_nothing_behind() {
+    let fixture = Fixture::new();
+    let name: BranchName = "taken".parse().unwrap();
+    let base = fixture.repo.resolve("HEAD").unwrap();
+    let dir = fixture.dir.join("taken");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("mine"), "keep").unwrap();
+    fixture.repo.create_branch(&name, &base, &dir).unwrap_err();
+    assert_eq!(fs::read_to_string(dir.join("mine")).unwrap(), "keep");
+    assert!(fixture.repo.resolve("by/taken").is_err());
+    fs::remove_dir_all(&dir).unwrap();
+    fixture.repo.create_branch(&name, &base, &dir).unwrap();
 }

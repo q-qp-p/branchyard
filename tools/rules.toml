@@ -1,0 +1,699 @@
+# Rules of the engine that a named test must notice being undone. tools/check_rules.py reads
+# this file and says what each field means; docs/ci-gates.md, "Undoing a rule", says when a
+# change adds or moves one. `contract` names rules of docs/durability-contract.md.
+#
+# `find` is in its file exactly once, and `replace` still compiles. A rule whose undoing
+# nothing notices does not go here: write its test first.
+#
+# Two were undone by hand on 28 December 2026 and left out, because no behaviour a test can
+# see changes:
+#
+#   - `Sqlite::tx` in crates/branchyard/src/sqlite.rs commits an event's append with
+#     `synchronous = NORMAL` and a turn's end with `FULL`. Undone, every commit is `FULL`:
+#     slower, and as safe.
+#   - `merge` in crates/branchyard/src/ops.rs abandons its step when the merge is refused.
+#     Undone, the step stays pending, and the next attempt asks git whether the target holds
+#     the candidate, finds that it does not, and merges as it would have.
+
+# ---- Ownership and recovery ----
+
+[[rule]]
+id = "a-write-checks-its-generation"
+what = "A write of an owner whose lease was taken over is refused."
+contract = ["O1", "O3"]
+file = "crates/branchyard/src/sqlite.rs"
+find = '''&& from_db("generation", generation)? == fence.generation =>'''
+replace = '''&& from_db("generation", generation)? >= fence.generation =>'''
+package = "branchyard"
+tests = ["conformance::sqlite::fencing", "durable::an_event_of_a_turn_that_lost_its_lease_is_refused"]
+
+[[rule]]
+id = "recovery-kills-the-recorded-group"
+what = "Recovery kills the process group the lost turn recorded, whether or not its marker can be read."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''if process.host == proc::host() {'''
+replace = '''if process.host == proc::host() && false {'''
+package = "branchyard"
+tests = ["durable::a_harness_whose_marker_cannot_be_read_is_killed_by_its_recorded_group"]
+
+[[rule]]
+id = "recovery-kills-by-marker"
+what = "Recovery finds a harness started just before its engine stopped, whose process was never recorded, by its marker."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''for pid in proc::kill_marked(marker) {'''
+replace = '''for pid in proc::kill_marked(marker).into_iter().take(0) {'''
+package = "branchyard"
+tests = ["durable::a_harness_started_just_before_its_engine_stopped_is_found_by_its_marker"]
+
+[[rule]]
+id = "only-a-childs-lost-work-is-ready"
+what = "Recovery makes a lost turn's work ready only for a delegated child, whose parent reviews it; any other branch ends interrupted."
+contract = ["T2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''let delegated = record.info.depth > 0 && record.info.parent.is_some();'''
+replace = '''let delegated = true;'''
+package = "branchyard"
+tests = ["durable::a_killed_engine_is_recovered_its_harness_killed_and_nothing_resubmitted"]
+
+[[rule]]
+id = "the-turn-after-a-lost-one-is-told"
+what = "The record keeps why a turn was lost, for the next turn's prompt."
+contract = ["T3"]
+file = "crates/branchyard/src/recover.rs"
+find = '''record.lost = Some(reason.clone());'''
+replace = '''record.lost = None;'''
+package = "branchyard"
+tests = ["model_tests::stateright_lease_fencing_recovery_reconcile_and_obligations"]
+
+[[rule]]
+id = "a-cut-off-prompt-is-kept"
+what = "A turn cut off before it ended keeps its prompt, for `by send --retry`."
+contract = ["T2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    if cut_off {
+'''
+replace = '''    if cut_off && false {
+'''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_a_crash_after_every_commit"]
+
+[[rule]]
+id = "recovery-says-the-deadline-passed"
+what = "Recovery says when the lost turn's max_duration deadline had passed."
+contract = ["S2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''.filter(|deadline| *deadline <= clock)'''
+replace = '''.filter(|deadline| *deadline <= clock && false)'''
+package = "branchyard"
+tests = ["durable::recovery_says_when_the_turns_deadline_had_passed"]
+
+[[rule]]
+id = "a-turns-cost-is-recorded-once"
+what = "A recovery that finishes an unfinished snapshot step does not record the turn's cost again."
+contract = ["T4"]
+file = "crates/branchyard/src/engine.rs"
+find = '''let recorded_cost = pending
+'''
+replace = '''let recorded_cost = false
+        && pending
+'''
+package = "branchyard"
+tests = ["durable::a_turns_cost_is_recorded_once_when_recovery_finishes_its_snapshot"]
+
+# ---- Effects ----
+
+[[rule]]
+id = "recovery-settles-the-lost-turns-effects"
+what = "Recovery moves the calls the lost turn had begun to `unknown`."
+contract = ["E3"]
+file = "crates/branchyard/src/recover.rs"
+find = '''crate::effects::reconcile::orphans_of(yard, &row.branch, clock)?;'''
+replace = ''''''
+package = "branchyard"
+tests = [
+    "effects::reconcile::tests::turn_running_stays_true_after_recovery_takeover_and_recover_lease_orphans_prior_begun",
+]
+
+[[rule]]
+id = "an-effect-belongs-to-its-branchs-incarnation"
+what = "A call left by a removed branch is not taken for a call of the running turn of a new branch with its name."
+contract = ["E3"]
+file = "crates/branchyard/src/effects/reconcile.rs"
+find = '''
+        && entry.created_ms >= record.created_ms)'''
+replace = ''')'''
+package = "branchyard"
+tests = ["effects::reconcile::tests::an_effect_of_a_removed_branch_is_not_the_new_ones_running_turn"]
+
+[[rule]]
+id = "a-lookup-waits-for-its-backoff"
+what = "A lookup that could not answer is asked again only after its backoff."
+contract = ["E3", "S3"]
+file = "crates/branchyard/src/effects/reconcile.rs"
+find = '''timers.set_timer(LOOKUP_TIMER, &entry.id, next, &serde_json::Value::Null)?;'''
+replace = '''timers.set_timer(LOOKUP_TIMER, &entry.id, now, &serde_json::Value::Null)?;'''
+package = "branchyard"
+tests = ["a_lookup_that_cannot_answer_is_asked_again_only_after_its_backoff"]
+
+# ---- Merging ----
+
+[[rule]]
+id = "a-merge-cut-short-is-recognised"
+what = "A merge whose engine stopped after moving the target is recorded as done, not made again."
+contract = ["T4"]
+file = "crates/branchyard/src/ops.rs"
+find = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?;'''
+replace = '''let landed = landed(yard, name, target, &candidate.commit, &intent)?.filter(|_| false);'''
+package = "branchyard"
+tests = ["durable::a_merge_cut_short_after_moving_the_target_is_recognised_not_repeated"]
+
+[[rule]]
+id = "a-failed-check-does-not-move-the-target"
+what = "A candidate whose check fails on the merge leaves the target where it was."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''Ok((CheckOutcome::Exited(status), tail)) if status.success() => Some(tail),'''
+replace = '''Ok((CheckOutcome::Exited(_), tail)) => Some(tail),'''
+package = "branchyard-workspace"
+tests = ["check_failure_leaves_target_untouched"]
+
+[[rule]]
+id = "a-failed-combined-check-moves-nothing"
+what = "Several candidates merged together are refused together when a check fails on the result."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''Ok((CheckOutcome::Exited(status), tail)) if status.success() => {'''
+replace = '''Ok((CheckOutcome::Exited(_), tail)) => {'''
+package = "branchyard-workspace"
+tests = ["integrate_many_refuses_a_failed_combined_check_and_cleans_up"]
+
+[[rule]]
+id = "a-merge-does-not-overwrite-local-edits"
+what = "A target checked out with edits the merge would lose is refused."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''if blocks_update(worktree, expected, merged)? {'''
+replace = '''if blocks_update(worktree, expected, merged)? && false {'''
+package = "branchyard-workspace"
+tests = ["dirty_checked_out_target_is_refused", "a_file_in_the_way_is_refused_before_the_check_runs"]
+
+[[rule]]
+id = "a-commit-made-during-the-check-is-kept"
+what = "A target that moved while the check ran is not moved again: the merge is refused and the commit stays."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''        let actual = self.read_ref(target_ref)?;
+        if actual.as_ref() != Some(expected) {
+            return Err(IntegrationError::TargetMoved {
+                expected: expected.clone(),
+                actual,
+            });
+        }
+        // Again: a checkout may have changed while the check ran.
+        let checkouts = self.refuse_dirty_checkouts(target_ref, expected, Some(merged))?;
+        let (out, args) = Git::new(&self.root)
+            .args(["update-ref", "-m", reason, target_ref])
+            .args([merged.as_str(), expected.as_str()])'''
+replace = '''        let checkouts = self.refuse_dirty_checkouts(target_ref, expected, Some(merged))?;
+        let (out, args) = Git::new(&self.root)
+            .args(["update-ref", "-m", reason, target_ref])
+            .args([merged.as_str()])'''
+package = "branchyard-workspace"
+tests = ["target_moved_during_check_keeps_concurrent_commit", "integrate_many_loses_the_swap_to_a_concurrent_commit"]
+
+[[rule]]
+id = "integrating-refuses-paths-outside-the-scope"
+what = "A child's changes outside the paths it owns are refused before anything merges."
+contract = []
+file = "crates/branchyard/src/integrate.rs"
+find = '''        if !outside.is_empty() {
+            return Err(crate::scope::refusal('''
+replace = '''        if !outside.is_empty() && false {
+            return Err(crate::scope::refusal('''
+package = "branchyard"
+tests = ["ownership::a_child_in_its_scope_lands_and_one_that_strays_is_refused_with_its_paths"]
+
+# ---- Judging ----
+
+[[rule]]
+id = "a-failed-check-is-not-picked"
+what = "An attempt whose check failed is never the judge's pick."
+contract = []
+file = "crates/branchyard/src/judge.rs"
+find = '''AttemptCheck::Failed { .. } => Some("its check failed".into()),'''
+replace = '''AttemptCheck::Failed { .. } => None,'''
+package = "branchyard"
+tests = [
+    "judge::tests::a_valid_deliverable_does_not_override_unsuccessful_execution_or_a_check_failure",
+    "judge::tests::deterministic_scores_prefer_passing_small_cheap_attempts",
+]
+
+[[rule]]
+id = "a-required-judge-that-fails-picks-nothing"
+what = "When a required judge gives no valid verdict, no attempt may be picked."
+contract = []
+file = "crates/branchyard/src/judge.rs"
+find = '''let eligible = !required_failure && ineligible(&attempt).is_none();'''
+replace = '''let eligible = ineligible(&attempt).is_none();'''
+package = "branchyard"
+tests = ["model_scores_cannot_bypass_contracts_and_required_invalid_verdicts_fail_closed"]
+
+# ---- Delegation and budgets ----
+
+[[rule]]
+id = "max-turns-stops-the-next-turn"
+what = "A branch that has run its max_turns starts no other."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''budget.max_turns.is_some_and(|max| record.info.turns >= max)'''
+replace = '''budget.max_turns.is_some_and(|max| record.info.turns > max)'''
+package = "branchyard"
+tests = ["delegation::child_budgets_fit_in_what_the_parent_has_left", "max_turns_stops_a_send_before_it_starts"]
+
+[[rule]]
+id = "a-parents-limits-only-narrow"
+what = "Where a caller's limit and one its parent imposed differ, the lower one holds."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''(Some(a), Some(b)) => Some(if b < a { b } else { a }),'''
+replace = '''(Some(a), Some(_)) => Some(a),'''
+package = "branchyard"
+tests = ["delegation::tests::imposed_limits_only_narrow_the_callers_budget"]
+
+[[rule]]
+id = "a-parked-child-holds-its-budget"
+what = "A child waiting on its own children still holds its whole limit of its parent's budget, and its slot."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''            | BranchStatus::AwaitingPlanApproval
+            | BranchStatus::WaitingOnChildren
+    )
+}'''
+replace = '''            | BranchStatus::AwaitingPlanApproval
+    )
+}'''
+package = "branchyard"
+tests = ["delegation::tests::parked_branches_are_live_and_discarded_ones_settled"]
+
+[[rule]]
+id = "a-live-child-holds-its-limit"
+what = "A running child holds its whole limit of its parent's budget, not only what it has spent so far."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''true => limit_usd(child).map_or(spent, |limit| limit.max(spent)),'''
+replace = '''true => spent,'''
+package = "branchyard"
+tests = ["delegation::tests::a_live_child_holds_its_limit_and_a_settled_one_what_it_spent"]
+
+[[rule]]
+id = "a-tree-limit-bounds-every-grandchild"
+what = "A child is refused more than an ancestor's tree has left."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''.find(|cap| ask + planned_usd > cap.left() + EPSILON_USD)'''
+replace = '''.find(|cap| ask + planned_usd > cap.left() + EPSILON_USD && false)'''
+package = "branchyard"
+tests = ["delegation::a_cost_limit_bounds_the_whole_tree_under_it"]
+
+[[rule]]
+id = "children-planned-together-share-what-is-left"
+what = "Children spawned in one batch are counted against each other: together they fit in what the parent has left."
+contract = []
+file = "crates/branchyard/src/delegation.rs"
+find = '''let remaining = self.remaining(caller).unwrap_or(0.0) - planned_usd;'''
+replace = '''let remaining = self.remaining(caller).unwrap_or(0.0);'''
+package = "branchyard"
+tests = ["delegation::child_budgets_fit_in_what_the_parent_has_left", "graph::an_invalid_proposal_changes_nothing"]
+
+# ---- The task graph ----
+
+[[rule]]
+id = "a-blocked-child-blocks-its-dependents"
+what = "A child blocked by its prerequisite blocks what waits for it, whatever order they are looked at in."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''                    && blocked.insert(name.clone())
+'''
+replace = '''                    && blocked.insert(name.clone())
+                    && false
+'''
+package = "branchyard"
+tests = ["graph::tests::advance_with_reopens_and_blocks_multi_hop_dag_regardless_of_queue_order"]
+
+[[rule]]
+id = "an-interrupted-prerequisite-blocks"
+what = "A child does not start on a prerequisite whose turn was interrupted."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''(BranchStatus::Interrupted, _) => return blocked("was interrupted".into()),'''
+replace = '''(BranchStatus::Interrupted, _) => {}'''
+package = "branchyard"
+tests = ["graph::a_prerequisite_whose_engine_was_killed_blocks_its_dependent_on_recovery"]
+
+[[rule]]
+id = "a-failed-prerequisite-blocks"
+what = "A child does not start on a prerequisite that failed."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''return blocked(format!("failed: {reason}")),'''
+replace = '''{ let _ = reason; }'''
+package = "branchyard"
+tests = ["graph::a_prerequisite_that_fails_blocks_its_dependents_until_the_graph_changes"]
+
+# ---- What the fault sweep found (docs/durability.md, "The fault sweep") ----
+
+[[rule]]
+id = "an-unfinished-worktree-is-not-work"
+what = "Recovery undoes a worktree that was still being made; it never snapshots one."
+contract = ["T4"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    if unfinished {'''
+replace = '''    if unfinished && false {'''
+package = "branchyard"
+tests = ["fault_sweep::a_checkout_cut_short_is_made_again_not_taken_for_work"]
+
+[[rule]]
+id = "a-retry-runs-the-turns-own-prompt"
+what = "A turn's prompt is stored with its lease, so a turn that never ran is retried with its own prompt."
+contract = ["T3"]
+file = "crates/branchyard/src/run.rs"
+find = '''    record.retry = Some(prompt.to_owned());'''
+replace = '''    let _ = prompt;'''
+package = "branchyard"
+tests = ["fault_sweep::a_second_turn_survives_a_crash_before_every_commit"]
+
+[[rule]]
+id = "a-broken-turn-is-settled-from-its-journal"
+what = "An engine that cannot go on after submitting a prompt settles the turn as recovery would."
+contract = ["T2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''    if submitted {'''
+replace = '''    if submitted && false {'''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_one_failed_commit_wherever_it_is"]
+
+[[rule]]
+id = "git-compares-as-it-moves-the-target"
+what = "A commit made to the target after the last read of it is not overwritten: git compares as it moves the ref."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''.args([merged.as_str(), expected.as_str()])'''
+replace = '''.args([merged.as_str()])'''
+package = "branchyard"
+tests = ["fault_sweep::a_commit_to_the_target_during_a_merge_is_never_lost"]
+
+[[rule]]
+id = "an-integrated-prerequisite-unblocks"
+what = "A prerequisite whose candidate the parent's branch holds counts as integrated, whatever its record says."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''            _ if contained => {}'''
+replace = '''            _ if contained && false => {}'''
+package = "branchyard"
+tests = ["graph::a_prerequisite_merged_by_hand_no_longer_blocks_whatever_its_record_says"]
+
+# ---- Going on after a dead worker (docs/server.md, "Automatic resume") ----
+
+[[rule]]
+id = "a-takeover-is-counted"
+what = "A dead worker's task is gone on with as often as it asked, and no more."
+contract = []
+file = "crates/branchyard-server/src/ops.rs"
+find = '''if stored.operation.resumes < allowed {'''
+replace = '''if stored.operation.resumes < allowed.saturating_mul(2) {'''
+package = "branchyard-server"
+tests = ["a_killed_servers_task_is_gone_on_with_as_often_as_it_asked"]
+
+[[rule]]
+id = "a-stopped-turn-is-not-gone-on-with"
+what = "A turn someone had asked to stop is left for a person, however its engine died."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        Some(_) if record.stopped => CutOff::Stopped,'''
+replace = '''        Some(_) if record.stopped && false => CutOff::Stopped,'''
+package = "branchyard"
+tests = ["durable::a_cut_off_turn_says_whether_it_may_be_gone_on_with"]
+
+# ---- A record read before it is written, and faults the sweeps reach ----
+
+[[rule]]
+id = "a-lease-is-taken-from-the-record-as-read"
+what = "A lease is refused to an engine whose copy of the record is out of date, so what another did in between is never undone."
+contract = ["O1"]
+file = "crates/branchyard/src/sqlite.rs"
+find = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {'''
+replace = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {'''
+package = "branchyard"
+tests = ["conformance::sqlite::taken_as_read", "fault_sweep::what_another_engine_does_after_a_read_is_never_undone"]
+
+[[rule]]
+id = "a-decision-is-logged-with-its-lease"
+what = "A decision about a plan is in the log in the same transaction as the lease and the record that carry it out."
+contract = ["P1"]
+file = "crates/branchyard/src/run.rs"
+find = '''store.acquire_saying(&seen, &record, &decided)'''
+replace = '''store.acquire_saying(&seen, &record, &decided[..0])'''
+package = "branchyard"
+tests = ["fault_sweep::a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit::approved", "fault_sweep::a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit::planned_again", "fault_sweep::a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit::rejected"]
+
+[[rule]]
+id = "a-plan-is-decided-as-it-was-read"
+what = "A decision is refused once the plan it was made about has been written again."
+contract = []
+file = "crates/branchyard/src/plan.rs"
+find = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round == self.round)'''
+replace = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round >= self.round)'''
+package = "branchyard"
+tests = ["fault_sweep::a_plan_is_decided_once::approved_and_planned_again"]
+
+[[rule]]
+id = "a-planning-branch-is-born-planning"
+what = "A branch that plans first says so in its log in the transaction that creates it."
+contract = ["P1"]
+file = "crates/branchyard/src/run.rs"
+find = '''store.create(&record, planning.as_slice())?'''
+replace = '''store.create(&record, &planning.as_slice()[..0])?'''
+package = "branchyard"
+tests = ["fault_sweep::a_planning_turn_survives_a_crash_at_every_commit"]
+
+[[rule]]
+id = "a-failed-recovery-is-made-again"
+what = "A recovery the store fails in is made again, once, from the journal."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    lease.leave_to_recovery();
+'''
+replace = ''''''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_a_crash_and_then_one_in_its_recovery::failed_write_first", "fault_sweep::a_turn_survives_a_crash_and_then_one_in_its_recovery::failed_write_second", "fault_sweep::a_turn_survives_a_crash_and_then_one_in_its_recovery::failed_write_third"]
+
+[[rule]]
+id = "a-turn-that-never-ran-can-be-retried"
+what = "A turn that failed before its harness had the prompt keeps it for `by send --retry`."
+contract = ["T2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''&& record.retry.is_none()'''
+replace = '''&& false'''
+package = "branchyard"
+tests = ["fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::first", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::second", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::third", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::fourth", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::fifth", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::sixth"]
+
+[[rule]]
+id = "recovery-brings-back-a-lost-sandboxs-work"
+what = "Recovery brings the work of a turn cut off in a sandbox back before the sandbox is destroyed."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''.and_then(|s| placement::recover(yard, &record, &s.intent, parked.as_ref()))'''
+replace = '''.and_then(|_| None::<String>)'''
+package = "branchyard"
+tests = [
+    "recovery_brings_back_the_work_of_an_engine_that_died_and_deletes_its_actor",
+    "recovery_brings_back_the_work_of_an_engine_that_died_and_destroys_its_machine",
+]
+
+[[rule]]
+id = "git-syncs-what-it-writes"
+what = "A commit or a reference the engine records is on the disk before the record is."
+contract = []
+file = "crates/branchyard-support/src/child.rs"
+find = '''&["-c", "core.fsync=all"]'''
+replace = '''&["-c", "core.fsync=none"]'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_merge_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-manifests-trees-are-synced"
+what = "So is a tree `git mktree` writes, which reads no `core.fsync`."
+contract = []
+file = "crates/branchyard-workspace/src/power.rs"
+find = '''    sync_objects(dir, [tree.as_str()])?;
+'''
+replace = '''    sync_objects(dir, [])?;
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-new-worktree-is-synced"
+what = "What makes a directory a worktree is on the disk before its creation is recorded."
+contract = []
+file = "crates/branchyard-workspace/src/power.rs"
+find = '''File::open(&file)
+            .and_then(|f| f.sync_all())'''
+replace = '''File::open(&file)
+            .map(|_| ())'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "files-a-power-cut-emptied-come-back"
+what = "After a restart, recovery writes again the checked-out files that never reached the disk before it takes the worktree for the work."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''    if restarted {
+'''
+replace = '''    if restarted && false {
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "an-uncommitted-end-is-not-trusted-after-a-restart"
+what = "A turn that ended, but whose work was not committed when the machine stopped, is lost and not ready."
+contract = ["T2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''let kept = !restarted
+'''
+replace = '''let kept = (!restarted || true)
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-send-goes-on-only-with-its-own-turn"
+what = "A send taken over submits a prompt again only when the turn cut off is its own."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Prompt(prompt) if own(prompt) => Ok(Go::Again(prompt.clone())),'''
+replace = '''        CutOff::Prompt(prompt) if own(prompt) || reached => Ok(Go::Again(prompt.clone())),'''
+package = "branchyard-server"
+tests = ["resume::tests::a_send_goes_on_only_with_its_own_turn"]
+
+[[rule]]
+id = "a-send-that-ended-is-not-sent-again"
+what = "A send whose turn had ended when its worker died keeps that turn."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Ended if reached => Ok(Go::Done),'''
+replace = '''        CutOff::Ended if reached && false => Ok(Go::Done),'''
+package = "branchyard-server"
+tests = ["a_send_whose_turn_had_ended_is_not_sent_again"]
+
+[[rule]]
+id = "a-sends-feedback-is-recorded-once"
+what = "A send taken over does not record feedback its dead worker had recorded."
+contract = []
+file = "crates/branchyard-server/src/work.rs"
+find = '''                if !noted {'''
+replace = '''                if !noted || !prompt.is_empty() {'''
+package = "branchyard-server"
+tests = ["a_send_that_never_reached_its_branch_is_sent_once"]
+
+[[rule]]
+id = "a-fan-keeps-its-ended-members"
+what = "A branch of a fan or task that had ended when its worker died is not run again."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Ended | CutOff::Stopped => Ok(Go::Done),
+        CutOff::Running => Err(still_running(name)),'''
+replace = '''        CutOff::Ended | CutOff::Stopped => yard
+            .branch(name)
+            .map(|branch| Go::Again(branch.info().prompt.clone()))
+            .map_err(sdk),
+        CutOff::Running => Err(still_running(name)),'''
+package = "branchyard-server"
+tests = ["a_fan_is_gone_on_with_member_by_member"]
+
+[[rule]]
+id = "a-fans-missing-member-starts-from-its-base"
+what = "A member made at a takeover starts from the commit of the others."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                base: Some(base.clone()),'''
+replace = '''                base: Some(base.clone()).filter(|_| false),'''
+package = "branchyard-server"
+tests = ["a_fan_is_gone_on_with_member_by_member"]
+
+[[rule]]
+id = "a-takeover-leaves-someone-elses-branch"
+what = "A planned name that someone else's branch has is not the operation's: nothing is sent to it."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''    if !ours(yard.branch(name).map_err(sdk)?.info()) {'''
+replace = '''    if !ours(yard.branch(name).map_err(sdk)?.info()) && false {'''
+package = "branchyard-server"
+tests = ["a_fan_with_someone_elses_branch_in_it_is_left_alone", "a_task_taken_over_never_goes_on_with_someone_elses_branch"]
+
+[[rule]]
+id = "a-fork-without-its-prompt-is-forked-again"
+what = "A fork cut off before its harness had the prompt is made again, from the source's conversation."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                (None, 0) => {'''
+replace = '''                (None, 0) if false => {'''
+package = "branchyard-server"
+tests = ["a_native_fork_never_loses_its_sources_conversation"]
+
+[[rule]]
+id = "a-fork-is-not-continued-without-its-conversation"
+what = "A native fork whose session is not known is left for a person."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                (None, _) if !request.fresh_session => {'''
+replace = '''                (None, _) if !request.fresh_session && false => {'''
+package = "branchyard-server"
+tests = ["a_native_fork_never_loses_its_sources_conversation"]
+
+[[rule]]
+id = "a-waiting-lead-is-woken-after-a-takeover"
+what = "A lead that waited for children its worker took with it is told how they ended."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''    if branch.info().status == BranchStatus::WaitingOnChildren {'''
+replace = '''    if branch.info().status == BranchStatus::WaitingOnChildren && false {'''
+package = "branchyard-server"
+tests = ["a_lead_waiting_for_a_child_that_was_lost_is_woken"]
+
+[[rule]]
+id = "a-takeover-owns-what-was-made-for-it"
+what = "A branch the dead worker made is bound to the operation, so its preset's values stay hidden."
+contract = []
+file = "crates/branchyard-server/src/work.rs"
+find = '''        if operation.resumes > 0 && !matches!('''
+replace = '''        if operation.resumes > 10_000 && !matches!('''
+package = "branchyard-server"
+tests = ["console::tests::direct_task_projection::a_takeover_binds_the_branch_the_dead_worker_made"]
+
+[[rule]]
+id = "another-hosts-pid-is-not-killed-here"
+what = "Recovery kills nothing by a pid that was recorded on another host."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        if process.host == proc::host() {'''
+replace = '''        if process.host == proc::host() || true {'''
+package = "branchyard-server"
+tests = ["a_worker_on_another_host_is_taken_over_once_its_leases_lapse"]
+
+[[rule]]
+id = "another-hosts-marker-is-not-looked-for-here"
+what = "Recovery looks for a turn's processes by their marker only on the host that started them."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        if let (true, Some(marker)) = (here, started'''
+replace = '''        if let (true, Some(marker)) = (here || true, started'''
+package = "branchyard-server"
+tests = ["a_worker_on_another_host_is_taken_over_once_its_leases_lapse"]
+
+[[rule]]
+id = "a-silence-begins-with-the-prompt"
+what = "The stall window starts when the prompt is sent, not at the handshake before it."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''                        phase = Phase::Running(n);
+                        last_activity = Instant::now();'''
+replace = '''                        phase = Phase::Running(n);'''
+package = "branchyard"
+tests = ["a_silence_begins_when_the_prompt_was_sent"]
+
+[[rule]]
+id = "a-stall-is-a-look-that-found-nothing"
+what = "A stall is declared only after a look for an event that found none, so the engine's own time is not the harness's silence."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''                && quiet
+'''
+replace = '''                && (quiet || true)
+'''
+package = "branchyard"
+tests = ["a_stall_is_never_declared_for_time_the_engine_spends"]

@@ -24,6 +24,7 @@ use branchyard_setup::config::{
 };
 use branchyard_setup::probe::{Probe as _, KNOWN_VARIABLES};
 use branchyard_support::time::now_ms;
+use branchyard_wire::without_userinfo;
 use branchyard_workspace::Repository;
 
 use super::context::{Context, Layer, Merged, Store};
@@ -104,23 +105,6 @@ fn serve_uses_postgres(ctx: &Context, config: &ProjectConfig) -> bool {
     .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
     .and_then(|v| v["database"].as_str().map(str::to_owned))
     .is_some_and(|url| url.starts_with("postgres://") || url.starts_with("postgresql://"))
-}
-
-/// `url` without the `user:password@` of its authority.
-pub(crate) fn without_userinfo(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest
-                .split_once('/')
-                .map_or((rest, None), |(a, p)| (a, Some(p)));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            match path {
-                Some(path) => format!("{scheme}://{host}/{path}"),
-                None => format!("{scheme}://{host}"),
-            }
-        }
-        None => url.to_owned(),
-    }
 }
 
 // Repository.
@@ -2418,6 +2402,12 @@ mod tests {
             "http://127.0.0.1:8421"
         );
         assert_eq!(without_userinfo("ssh://me@host"), "ssh://host");
+        // A password with a `/` in it, and an address without a scheme.
+        assert_eq!(
+            without_userinfo("https://me:p/secret@by.example/api"),
+            "https://by.example/api"
+        );
+        assert_eq!(without_userinfo("me:secret@by.example"), "by.example");
     }
 
     #[test]

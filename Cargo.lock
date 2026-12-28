@@ -1146,6 +1146,7 @@ dependencies = [
 name = "branchyard-wire"
 version = "0.10.0"
 dependencies = [
+ "branchyard-support",
  "branchyard-workspace-hack",
  "httparse",
 ]

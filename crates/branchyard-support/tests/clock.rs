@@ -608,6 +608,15 @@ fn rfc3339_refuses_what_is_not_a_time() {
         "2026-09-30T12:00:00Z[UTC]",
         "2026-09-30T12:00:00+25:00",
         "1969-12-31T23:59:59Z",
+        // Less than a millisecond before 1970 is before it too.
+        "1969-12-31T23:59:59.9995Z",
+        // ISO 8601, not RFC 3339.
+        "2026-09-30T12:00:00+0530",
+        "2026-09-30T12:00:00+05",
+        "2026-09-30T12:00:00+05:30:15",
+        "2026-09-30T12:00:00,5Z",
+        "2026-09-30T12:00:00.Z",
+        "2026-09-30T120000.123456Z",
         "-001-01-01T00:00:00Z",
     ] {
         let error = parse_rfc3339(bad).expect_err(bad);
@@ -644,6 +653,8 @@ fn durations_read_units_and_write_the_largest() {
     assert_eq!(parse_duration(" 5m "), Ok(Duration::from_secs(300)));
     assert_eq!(parse_duration("1.5h"), Ok(Duration::from_secs(5400)));
     assert_eq!(parse_duration("7d"), Ok(Duration::from_secs(604_800)));
+    // One millisecond short when the product is cut rather than rounded.
+    assert_eq!(parse_duration("1.001s"), Ok(Duration::from_millis(1001)));
     for bad in ["", "m", "5x", "-5s", "1e3", "5 minutes", "NaN"] {
         assert!(parse_duration(bad).is_err(), "{bad:?}");
     }

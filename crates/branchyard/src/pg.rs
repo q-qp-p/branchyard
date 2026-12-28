@@ -51,9 +51,9 @@ use serde_json::Value;
 
 use crate::graph::{Dependency, GraphBackend, GraphCommit};
 use crate::state::{
-    pick_port, Acquired, Backend, Begun, FeedRow, Fence, LeaseRow, Owner, PoolBackend, PortBackend,
-    ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow, SlotRow,
-    SlotState, SteerRow, StepRow,
+    pick_port, Acquired, Backend, Begun, Ending, FeedRow, Fence, LeaseRow, Owner, PoolBackend,
+    PortBackend, ProcessRow, Record, ReservationRow, SandboxBackend, SandboxKind, SandboxRow,
+    SlotRow, SlotState, SteerRow, StepRow,
 };
 use crate::storage::{
     ArtifactRef, ArtifactRow, Identity, LegacyBinder, LegacyBranch, LockOutcome, NewArtifact,
@@ -704,7 +704,11 @@ fn transaction<T>(
             .map_err(db("begin"))?;
     }
     let value = f(&mut tx)?;
+    #[cfg(test)]
+    let nth = crate::fault::before_commit(full)?;
     tx.commit().map_err(db("commit"))?;
+    #[cfg(test)]
+    crate::fault::after_commit(nth)?;
     Ok(value)
 }
 
@@ -1679,9 +1683,16 @@ impl Backend for Postgres {
         })
     }
 
-    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
+    fn acquire_from(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+        owner: &Owner,
+        ttl: Duration,
+    ) -> Result<Acquired, Error> {
         let name = &record.info.name;
-        self.tx(true, |tx| {
+        let take = |tx: &mut Transaction<'_>| -> R<Acquired> {
             let incarnation = self
                 .incarnation(tx, name)?
                 .ok_or_else(|| Error::UnknownBranch(name.clone()))?;
@@ -1700,11 +1711,28 @@ impl Backend for Postgres {
             if reserver.is_some_and(|reserver| reserver != owner.id) {
                 return Err(Error::BranchExists(name.clone()).into());
             }
+            if let (Some(seen), false) = (seen, self.held(tx, name)?) {
+                if !seen.is_stored_as(self.stored_record(tx, name)?.as_ref())? {
+                    return Ok(Acquired::Changed);
+                }
+            }
             match self.grant(tx, record, incarnation, owner, ttl)? {
                 Ok(fence) => Ok(Acquired::Granted(fence)),
                 Err(row) => Ok(Acquired::Held(row)),
             }
-        })
+        };
+        match events {
+            [] => self.tx(true, take),
+            events => self.appending(true, |tx, feed| {
+                let taken = take(tx)?;
+                if matches!(taken, Acquired::Granted(_)) {
+                    for event in events {
+                        self.insert_event(tx, feed, name, event)?;
+                    }
+                }
+                Ok(taken)
+            }),
+        }
     }
 
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error> {
@@ -1724,16 +1752,11 @@ impl Backend for Postgres {
         })
     }
 
-    fn finish(
-        &self,
-        fence: &Fence,
-        record: Option<&Record>,
-        event: Option<&RecordedEvent>,
-    ) -> Result<(), Error> {
+    fn finish(&self, fence: &Fence, ending: Option<&Ending<'_>>) -> Result<(), Error> {
         let release = |tx: &mut Transaction<'_>| -> R<()> {
             self.check(tx, fence)?;
-            if let Some(record) = record {
-                self.put(tx, record)?;
+            if let Some(ending) = ending {
+                self.put(tx, ending.record())?;
             }
             tx.execute(
                 "UPDATE by_leases SET owner = NULL, expires_ms = 0 WHERE repo = $1 AND branch = $2",
@@ -1742,13 +1765,15 @@ impl Backend for Postgres {
             .map_err(db("release"))?;
             Ok(())
         };
-        match event {
-            Some(event) => self.appending(true, |tx, feed| {
+        match ending.map(Ending::events).unwrap_or_default() {
+            [] => self.tx(true, release),
+            events => self.appending(true, |tx, feed| {
                 release(tx)?;
-                self.insert_event(tx, feed, &fence.branch, event)?;
+                for event in events {
+                    self.insert_event(tx, feed, &fence.branch, event)?;
+                }
                 Ok(())
             }),
-            None => self.tx(true, release),
         }
     }
 

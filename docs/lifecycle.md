@@ -4,7 +4,7 @@ Three features learned from [Scion](comparison.md#scion) (see the [absorption pl
 
 ## Stall detection
 
-A running turn with no harness protocol activity for its `Budget::stall_after` window is *stalled*: something the harness or the connection to it, not Branchyard's engine, has gone quiet. "Activity" is any event the driver reports — a message, a tool call, a permission request, its answer, a turn boundary — so a harness that is genuinely thinking but still emitting nothing (some drivers stream nothing between a tool call and its result) can still register as stalled; raise the window past that harness's normal gaps.
+A running turn with no harness protocol activity for its `Budget::stall_after` window is *stalled*: something the harness or the connection to it, not Branchyard's engine, has gone quiet. The window starts when the prompt is sent, and a stall is declared only after the engine has looked for an event and found none, so a slow disk or observer on the engine's side does not count. "Activity" is any event the driver reports — a message, a tool call, a permission request, its answer, a turn boundary — so a harness that is genuinely thinking but still emitting nothing (some drivers stream nothing between a tool call and its result) can still register as stalled; raise the window past that harness's normal gaps.
 
 ```rust
 use branchyard::{Budget, StallAction};

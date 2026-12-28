@@ -16,9 +16,10 @@
 //! locks in the same transaction. A claim whose lease expired, or whose
 //! process is gone from this host, is claimed again by any worker: an
 //! operation still `queued` then runs, and one already `running` is
-//! recorded as `interrupted`, never run again, since its turn may have
+//! recorded as `interrupted`, not run again, since its turn may have
 //! started; the engine recovers that turn's branch as it does any whose
-//! engine died.
+//! engine died. A task that asked for it (`auto_resume`) is gone on with
+//! instead, that many times.
 //!
 //! Each operation belongs to the tenant of the principal that admitted it,
 //! recorded with it: only that tenant sees it, admission counts the
@@ -90,6 +91,12 @@ pub trait Executor: Send + Sync {
     /// durable cancel `by cancel` records, so they end with a known
     /// outcome instead of dying with the process. Nothing by default.
     fn stop_for_shutdown(&self, _operation: &StoredOperation) {}
+    /// How many times `work` may be gone on with after a worker running it
+    /// died. [`Executor::execute`] is then called with the operation's
+    /// `resumes` above zero, and must find out what the dead worker did.
+    fn auto_resume(&self, _work: &Value) -> u32 {
+        0
+    }
 }
 
 pub struct NewOperation {
@@ -851,6 +858,7 @@ impl Registry {
                 requires: new.requires,
                 waiting: None,
                 priority: new.priority,
+                resumes: 0,
             },
             idempotency: new.idempotency,
             locks: new.locks,
@@ -1154,11 +1162,30 @@ impl Registry {
             ..
         } = claim;
         let id = stored.operation.id.clone();
-        if stored.operation.state != OperationState::Queued {
+        let taken_over = stored.operation.state != OperationState::Queued;
+        let allowed = match taken_over {
+            true => executor.auto_resume(&work),
+            false => 0,
+        };
+        if stored.operation.resumes < allowed {
+            // Counted by the write that starts it, below: a worker that
+            // dies again has used one up.
+            stored.operation.resumes += 1;
+            tracing::info!(
+                %id,
+                resumes = stored.operation.resumes,
+                allowed,
+                "going on with an operation whose worker stopped"
+            );
+        } else if taken_over {
             // Claimed before, and recorded running: its turn may have
-            // started, so it is never run again.
+            // started, so it is not run again.
+            let why = match allowed {
+                0 => WORKER_LOST.to_owned(),
+                _ => format!("{WORKER_LOST}: its auto_resume of {allowed} is used up"),
+            };
             stored.operation.state = OperationState::Interrupted;
-            stored.operation.error = Some(interrupted(WORKER_LOST));
+            stored.operation.error = Some(interrupted(&why));
             stored.operation.finished_at_ms = Some(now_ms());
             self.record(&stored, fence);
             self.done(&id);
@@ -1244,7 +1271,7 @@ impl Registry {
         stored.projection_tasks.extend(finished.projection_tasks);
         let (outcome, result, error) = match finished.result {
             Ok(result) => (OperationState::Succeeded, Some(result), None),
-            Err(error) if error.code == "pr_effect_uncertain" => {
+            Err(error) if matches!(&*error.code, "pr_effect_uncertain" | "interrupted") => {
                 (OperationState::Interrupted, None, Some(error))
             }
             Err(error) => (OperationState::Failed, None, Some(error)),

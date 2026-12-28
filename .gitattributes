@@ -8,3 +8,6 @@ patches/** whitespace=-blank-at-eol
 plugins/branchyard/skills/artifact-tools/scripts/branchyard_artifacts/** linguist-generated
 plugins/branchyard/skills/artifact-tools/scripts/requirements.lock linguist-generated
 crates/branchyard-provision/src/skills.rs linguist-generated
+
+# A fuzzer's inputs are bytes, a line ending in one of them included.
+fuzz/corpus/** -text -whitespace

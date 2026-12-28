@@ -51,6 +51,13 @@ fn options(f: &Fixture, provision: Option<Provisioning>) -> TaskOptions {
     }
 }
 
+/// Why nothing is confined here: the switch on Linux, and elsewhere that
+/// there is nothing to switch.
+const UNCONFINED: &str = match cfg!(target_os = "linux") {
+    true => "BRANCHYARD_EGRESS_NETNS=off",
+    false => "needs Linux network namespaces",
+};
+
 #[test]
 fn a_best_effort_policy_is_advisory_and_says_so() {
     let f = fixture();
@@ -107,7 +114,7 @@ fn a_best_effort_policy_is_advisory_and_says_so() {
         reason.contains("only tools that honor the proxy variables"),
         "{reason}"
     );
-    assert!(reason.contains("BRANCHYARD_EGRESS_NETNS=off"), "{reason}");
+    assert!(reason.contains(UNCONFINED), "{reason}");
     let decided: Vec<_> = decisions(&events)
         .into_iter()
         .map(|(_, port, allowed, _)| (port, allowed))
@@ -126,7 +133,7 @@ fn a_required_policy_is_refused_where_it_cannot_be_enforced() {
     match refused {
         Err(Error::Unsupported(why)) => {
             assert!(why.contains("must be enforced"), "{why}");
-            assert!(why.contains("BRANCHYARD_EGRESS_NETNS=off"), "{why}");
+            assert!(why.contains(UNCONFINED), "{why}");
         }
         other => panic!("expected a refusal, got {other:?}"),
     }

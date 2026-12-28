@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::git::{self, identity_args, is_object_id, Git, GitError};
+use crate::git::{self, failed, identity_args, is_object_id, Git, GitError};
 use crate::BranchName;
 
 /// Config key (under `branch.by/<name>.`) holding the commit a workspace
@@ -161,11 +161,13 @@ impl Repository {
             .args(["worktree", "add", "--quiet", "-b", &name.branch()])
             .arg(&dir)
             .arg(base.as_str())
-            .run();
+            .run()
+            .and_then(|_| crate::power::sync_new(&dir));
         if let Err(e) = added {
+            // `git worktree add -b` that fails late leaves the branch.
             best_effort(
-                "git config --unset",
-                Git::new(&self.root).args(["config", "--unset", &key]).run(),
+                "undo the branch's creation",
+                self.undo_creation(name, &base, &dir),
             );
             return Err(e);
         }
@@ -235,7 +237,8 @@ impl Repository {
             .no_hooks()
             .args(["switch", "--quiet", "--no-track", "-c", &name.branch()])
             .arg(base.as_str())
-            .run();
+            .run()
+            .and_then(|_| crate::power::sync_new(&dir));
         if let Err(e) = switched {
             undo(&dir);
             best_effort(
@@ -332,7 +335,120 @@ impl Repository {
 
     /// The worktree that has `by/<name>` checked out, if any.
     pub fn workspace(&self, name: &BranchName) -> Result<Option<Workspace>, GitError> {
-        Ok(self.workspaces()?.into_iter().find(|w| &w.name == name))
+        for entry in git::worktrees(&self.root)? {
+            if entry
+                .branch
+                .as_deref()
+                .and_then(BranchName::from_branch)
+                .as_ref()
+                == Some(name)
+            {
+                return self.workspace_at(name.clone(), entry.path).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The workspace of `name`, checked out at `path`.
+    fn workspace_at(&self, name: BranchName, path: PathBuf) -> Result<Workspace, GitError> {
+        let Some(base) = self.recorded_base(&name)? else {
+            return Err(GitError::MissingBase(name));
+        };
+        Ok(Workspace {
+            name,
+            path,
+            base,
+            root: self.root.clone(),
+            exclude: Vec::new(),
+        })
+    }
+
+    /// The base [`Repository::create_branch`] recorded for `name`.
+    fn recorded_base(&self, name: &BranchName) -> Result<Option<Commit>, GitError> {
+        let (out, args) = Git::new(&self.root)
+            .args(["config", "--get", &base_key(name)])
+            .output()?;
+        // Exit 1 is git's "no such key"; anything else is not an answer.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(failed(args, &out));
+        }
+        let base = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok(is_object_id(&base).then_some(Commit(base)))
+    }
+
+    /// Undoes a [`Repository::create_branch`] or
+    /// [`Repository::adopt_worktree`] that was cut short: the worktree at
+    /// `dir`, branch `by/<name>` and its recorded base go, as far as each was
+    /// made, so the branch can be created again. Undoing one that never
+    /// began, or twice, changes nothing.
+    ///
+    /// Only for a creation whose caller knows it did not finish: a checkout
+    /// that was cut short is discarded with its files. What that creation did
+    /// not make is left alone: anything at all unless `name`'s recorded base
+    /// is `base` (creation writes it first), a branch that has moved off
+    /// `base` and its worktree, a worktree of another branch, and a directory
+    /// with files that is not a worktree of this repository.
+    pub fn undo_creation(
+        &self,
+        name: &BranchName,
+        base: &Commit,
+        dir: &Path,
+    ) -> Result<(), GitError> {
+        let base = self.resolve(base.as_str())?;
+        if self.recorded_base(name)?.as_ref() != Some(&base) {
+            return Ok(());
+        }
+        let git_branch = name.branch();
+        let (out, args) = Git::new(&self.root)
+            .args(["rev-parse", "--verify", "--quiet", &name.ref_name()])
+            .output()?;
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(failed(args, &out));
+        }
+        let tip = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !tip.is_empty() && tip != base.as_str() {
+            return Ok(());
+        }
+        let dir = canonical_new_dir(dir)?;
+        let holds = |w: &crate::worktree_list::WorktreeEntry| {
+            w.branch.as_deref() == Some(name.ref_name().as_str())
+        };
+        let worktrees = git::worktrees(&self.root)?;
+        if worktrees.iter().any(|w| w.path != dir && holds(w)) {
+            return Ok(());
+        }
+        match worktrees.iter().find(|w| w.path == dir) {
+            Some(made) if made.branch.is_none() || holds(made) => {
+                // The files first: git refuses to remove a worktree whose own
+                // `.git` file is missing, which a removal cut short leaves.
+                branchyard_support::cleanup_dir(&dir);
+                // Forced twice: git keeps a worktree it is still making
+                // locked.
+                Git::new(&self.root)
+                    .args(["worktree", "remove", "--force", "--force"])
+                    .arg(&dir)
+                    .run()?;
+            }
+            Some(_) => return Ok(()),
+            // Made before git registers the worktree; one with files in it is
+            // not ours.
+            None => match std::fs::remove_dir(&dir) {
+                Ok(()) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(e) => return Err(e.into()),
+            },
+        }
+        // Deleting the branch deletes its recorded base with it.
+        match tip.is_empty() {
+            true => Git::new(&self.root).args(["config", "--unset", &base_key(name)]),
+            false => Git::new(&self.root).args(["branch", "--quiet", "-D", &git_branch]),
+        }
+        .run()
+        .map(drop)
     }
 
     /// Every worktree with a `by/*` branch checked out. Worktrees whose
@@ -345,21 +461,7 @@ impl Repository {
             let Some(name) = entry.branch.as_deref().and_then(BranchName::from_branch) else {
                 continue;
             };
-            let base = Git::new(&self.root)
-                .args(["config", "--get", &base_key(&name)])
-                .output()?
-                .0;
-            let base = String::from_utf8_lossy(&base.stdout).trim().to_owned();
-            if !is_object_id(&base) {
-                return Err(GitError::MissingBase(name));
-            }
-            found.push(Workspace {
-                name,
-                path: entry.path,
-                base: Commit(base),
-                root: self.root.clone(),
-                exclude: Vec::new(),
-            });
+            found.push(self.workspace_at(name, entry.path)?);
         }
         Ok(found)
     }

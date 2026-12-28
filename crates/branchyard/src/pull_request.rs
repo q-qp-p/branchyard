@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git;
 use crate::record::Recorder;
+use crate::state::Ending;
 use crate::{Activity, Branch, Error};
 
 /// One step on the way from a branch to a merged pull request. Serialized
@@ -336,16 +337,18 @@ impl Branch {
             }
         };
         record.info.base = onto_commit.0.clone();
-        record.info.status = restacked_status(&record.info.status, candidate.is_some());
+        let was = record.info.status.clone();
+        record.info.status = restacked_status(&was, candidate.is_some());
         record.info.candidate = candidate.clone();
-        let event = candidate.map(|c| crate::RecordedEvent {
-            at_ms: branchyard_support::time::now_ms(),
-            activity: Activity::Snapshot(c),
-        });
+        let ending = Ending::changed(&record, &was);
+        let ending = match candidate {
+            Some(candidate) => ending.after(Activity::Snapshot(candidate)),
+            None => ending,
+        };
         // Git has moved already (the branch and its recorded base). If the
         // record cannot follow, say so: running the restack again finds the
         // branch on `onto` and finishes the record.
-        lease.finish(Some(&record), event.as_ref()).map_err(|e| {
+        lease.finish(&ending).map_err(|e| {
             Error::State(format!(
                 "{name} was rebased onto {} but its record could not be updated ({e}); \
                      run the same restack again to finish it",

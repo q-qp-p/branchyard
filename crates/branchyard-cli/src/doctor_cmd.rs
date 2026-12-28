@@ -23,7 +23,7 @@ mod context;
 mod hooks;
 mod serve;
 
-pub(crate) use checks::without_userinfo;
+pub(crate) use branchyard_wire::without_userinfo;
 use serde::Serialize;
 use serde_json::{json, Value};
 
