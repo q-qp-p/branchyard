@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, Read};
 
+use crate::body::{is_token_byte, number};
 use crate::error::WireError;
 
 /// How many header fields a head may have.
@@ -60,12 +61,15 @@ pub enum Framing {
 
 /// Read one head: every line up to and including the blank one, at most
 /// `max` bytes. `None` when the peer closed before sending anything.
+///
+/// After an error the connection is of no more use: what was read of the head
+/// is gone, so a read that timed out cannot be taken up again.
 pub fn read_head<R: BufRead>(reader: &mut R, max: usize) -> Result<Option<Vec<u8>>, WireError> {
     let mut raw = Vec::new();
     loop {
         let before = raw.len();
         // Bounded, so one endless line cannot grow the buffer past `max`.
-        let room = (max + 1).saturating_sub(raw.len()) as u64;
+        let room = max.saturating_add(1).saturating_sub(raw.len()) as u64;
         let n = reader.by_ref().take(room).read_until(b'\n', &mut raw)?;
         if n == 0 {
             return match raw.is_empty() {
@@ -87,13 +91,20 @@ pub fn read_head<R: BufRead>(reader: &mut R, max: usize) -> Result<Option<Vec<u8
     }
 }
 
+/// `value` without the blanks around it: spaces and tabs, which is all the
+/// grammar calls whitespace. `str::trim` would also take a no-break space or
+/// a U+0085, and make a `Content-Length` of what another recipient refuses.
+fn trim_blanks(value: &str) -> &str {
+    value.trim_matches([' ', '\t'])
+}
+
 fn fields(parsed: &[httparse::Header<'_>]) -> Headers {
     parsed
         .iter()
         .map(|h| {
             (
                 h.name.to_owned(),
-                String::from_utf8_lossy(h.value).trim().to_owned(),
+                trim_blanks(&String::from_utf8_lossy(h.value)).to_owned(),
             )
         })
         .collect()
@@ -107,6 +118,10 @@ fn head_error(error: httparse::Error) -> WireError {
 }
 
 /// Parse the bytes `read_head` returned as a request head.
+///
+/// An HTTP/1.0 request with a `Transfer-Encoding` is refused: 1.0 has none,
+/// so a recipient that follows it and one that reads the field anyway do not
+/// agree where the body ends (RFC 9112 section 6.1).
 pub fn parse_request_head(raw: &[u8]) -> Result<RequestHead, WireError> {
     let mut slots = [httparse::EMPTY_HEADER; MAX_FIELDS];
     let mut parsed = httparse::Request::new(&mut slots);
@@ -114,12 +129,18 @@ pub fn parse_request_head(raw: &[u8]) -> Result<RequestHead, WireError> {
         httparse::Status::Complete(_) => {}
         httparse::Status::Partial => return Err(WireError::TruncatedHead),
     }
-    Ok(RequestHead {
+    let head = RequestHead {
         method: parsed.method.ok_or(WireError::MissingMethod)?.to_owned(),
         target: parsed.path.ok_or(WireError::MissingTarget)?.to_owned(),
         minor: parsed.version.unwrap_or(1),
         headers: fields(parsed.headers),
-    })
+    };
+    match header(&head.headers, "transfer-encoding") {
+        Some(coding) if head.minor == 0 => Err(WireError::UnsupportedTransferEncoding(format!(
+            "{coding} in an HTTP/1.0 request"
+        ))),
+        _ => Ok(head),
+    }
 }
 
 /// Parse the bytes `read_head` returned as a response head.
@@ -175,7 +196,7 @@ fn codings(headers: &[(String, String)]) -> Option<Vec<String>> {
             out.extend(
                 value
                     .split(',')
-                    .map(|c| c.trim().to_ascii_lowercase())
+                    .map(|c| trim_blanks(c).to_ascii_lowercase())
                     .filter(|c| !c.is_empty()),
             );
         }
@@ -196,21 +217,25 @@ fn content_length(headers: &[(String, String)]) -> Result<Option<u64>, WireError
     if values.next().is_some() {
         return Err(WireError::DuplicateContentLength);
     }
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(WireError::BadContentLength(value.to_owned()));
+    match number(value.as_bytes(), 10) {
+        Some(length) => Ok(Some(length)),
+        None => Err(WireError::BadContentLength(value.to_owned())),
     }
-    value
-        .parse()
-        .map(Some)
-        .map_err(|_| WireError::BadContentLength(value.to_owned()))
 }
 
-/// `chunked` must be the last coding, and appear once.
+/// Whether `chunked` is the last coding. It may appear once and only there,
+/// without parameters (it has none), and every coding must have a name that
+/// is a token: what looks like `chunked` to one recipient and not to another
+/// is refused.
 fn chunked_last(codings: &[String]) -> Result<bool, WireError> {
+    let name = |c: &String| trim_blanks(c.split(';').next().unwrap_or("")).to_owned();
+    let named = codings
+        .iter()
+        .all(|c| !name(c).is_empty() && name(c).bytes().all(|b| is_token_byte(&b)));
     let last = codings.last().map(String::as_str) == Some("chunked");
-    let count = codings.iter().filter(|c| *c == "chunked").count();
+    let count = codings.iter().filter(|c| name(c) == "chunked").count();
     match (last, count) {
-        (true, 1) | (false, 0) => Ok(last),
+        (true, 1) | (false, 0) if named => Ok(last),
         _ => Err(WireError::UnsupportedTransferEncoding(codings.join(", "))),
     }
 }

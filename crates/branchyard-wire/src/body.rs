@@ -16,44 +16,51 @@ const MAX_TRAILERS: usize = 64 * 1024;
 /// would overflow a 64-bit length arithmetic.
 pub const MAX_CHUNK: u64 = 1 << 40;
 
-/// Read one line, at most `max` bytes with its terminator, into `line`.
-/// Returns how many bytes it took; the line is complete only if it ends
-/// in `\n`.
-fn read_line_bounded<R: BufRead>(
-    reader: &mut R,
-    max: usize,
-    line: &mut Vec<u8>,
-) -> io::Result<usize> {
-    line.clear();
-    reader.by_ref().take(max as u64 + 1).read_until(b'\n', line)
+/// Go on reading one line into `line`, which holds what earlier calls that
+/// failed already took of it, until its `\n`, the end of the stream or one
+/// byte more than `max`.
+fn read_line_bounded<R: BufRead>(reader: &mut R, max: usize, line: &mut Vec<u8>) -> io::Result<()> {
+    let room = (max + 1).saturating_sub(line.len()) as u64;
+    reader.by_ref().take(room).read_until(b'\n', line)?;
+    Ok(())
 }
 
 /// Parse a chunk-size line (without its CRLF): hexadecimal digits, then
-/// optionally `;extensions`. Nothing else is a size.
+/// optionally `;extensions`. Blanks may follow the digits, with or without an
+/// extension after them (old servers pad the size). Nothing else is a size.
 pub fn parse_chunk_size(line: &[u8]) -> Result<u64, WireError> {
-    let bad = || WireError::BadChunkSize(String::from_utf8_lossy(line).into_owned());
+    chunk_size(line).ok_or_else(|| WireError::BadChunkSize(lossy(line)))
+}
+
+pub(crate) fn chunk_size(line: &[u8]) -> Option<u64> {
     // Extensions are allowed and ignored, but may not hide a line break
     // or other control bytes.
     if line
         .iter()
         .any(|b| (*b < b' ' && *b != b'\t') || *b == 0x7f)
     {
-        return Err(bad());
+        return None;
     }
     let size = match line.iter().position(|b| *b == b';') {
         Some(i) => &line[..i],
         None => line,
     };
-    // Whitespace may pad the size only on the extension side.
-    let size = match size.iter().rposition(|b| *b != b' ' && *b != b'\t') {
-        Some(end) => &size[..=end],
-        None => return Err(bad()),
-    };
-    if !size.iter().all(u8::is_ascii_hexdigit) {
-        return Err(bad());
+    // Blanks may pad the size after it, not before or inside.
+    let end = size.iter().rposition(|b| *b != b' ' && *b != b'\t')?;
+    number(&size[..=end], 16)
+}
+
+/// The number `digits` spell in `radix`, all of them digits and at least one;
+/// `None` for anything else, a sign too, and for one that does not fit.
+pub(crate) fn number(digits: &[u8], radix: u32) -> Option<u64> {
+    if digits.is_empty() {
+        return None;
     }
-    let text = std::str::from_utf8(size).map_err(|_| bad())?;
-    u64::from_str_radix(text, 16).map_err(|_| bad())
+    digits.iter().try_fold(0u64, |value, byte| {
+        value
+            .checked_mul(u64::from(radix))?
+            .checked_add(u64::from(char::from(*byte).to_digit(radix)?))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +71,9 @@ enum State {
     Data(u64),
     /// The current chunk's data is read; its CRLF is next.
     Terminator,
+    /// After the last chunk: trailer lines, of which this many bytes were
+    /// read, up to the blank one.
+    Trailers(usize),
     Done,
     Failed,
 }
@@ -74,9 +84,16 @@ enum State {
 /// ignored), every line ends CRLF, a chunk's data is followed by CRLF,
 /// trailers are `name: value` lines within a cap and end with the blank
 /// line, and the stream ending anywhere before that is an error.
+///
+/// An error of the transport is not one of the body: after a read that timed
+/// out, the next one goes on from the same byte, also in the middle of a
+/// chunk-size line.
 pub struct ChunkedReader<R> {
     reader: R,
     state: State,
+    /// What was read so far of the size line, the trailer line or the CRLF
+    /// the state is in.
+    line: Vec<u8>,
     max_chunk: u64,
     /// Bytes decoded so far, and the most to allow.
     total: u64,
@@ -89,6 +106,7 @@ impl<R: BufRead> ChunkedReader<R> {
         ChunkedReader {
             reader,
             state: State::Size,
+            line: Vec::new(),
             max_chunk: MAX_CHUNK,
             total: 0,
             limit: u64::MAX,
@@ -113,16 +131,18 @@ impl<R: BufRead> ChunkedReader<R> {
     }
 
     fn size_line(&mut self) -> io::Result<u64> {
-        let mut line = Vec::new();
-        let n = read_line_bounded(&mut self.reader, MAX_SIZE_LINE, &mut line)?;
-        if n == 0 {
+        read_line_bounded(&mut self.reader, MAX_SIZE_LINE, &mut self.line)?;
+        let line = std::mem::take(&mut self.line);
+        if line.is_empty() {
             return Err(self.fail(WireError::TruncatedBody("no chunk-size line")));
+        }
+        if line.len() > MAX_SIZE_LINE {
+            return Err(self.fail(WireError::BadChunkSize(lossy(&line))));
         }
         let Some(text) = line.strip_suffix(b"\r\n") else {
             return Err(self.fail(match line.last() {
-                Some(b'\n') | None => WireError::BadChunkSize(lossy(&line)),
-                Some(_) if line.len() > MAX_SIZE_LINE => WireError::BadChunkSize(lossy(&line)),
-                Some(_) => WireError::TruncatedBody("the chunk-size line"),
+                Some(b'\n') => WireError::BadChunkSize(lossy(&line)),
+                _ => WireError::TruncatedBody("the chunk-size line"),
             }));
         };
         let size = parse_chunk_size(text).map_err(|e| self.fail(e))?;
@@ -133,51 +153,52 @@ impl<R: BufRead> ChunkedReader<R> {
         Ok(size)
     }
 
-    /// After the zero chunk: trailer lines up to the blank one.
-    fn trailers(&mut self) -> io::Result<()> {
-        let mut line = Vec::new();
-        let mut total = 0;
-        loop {
-            let n = read_line_bounded(&mut self.reader, MAX_TRAILER_LINE, &mut line)?;
-            if n == 0 {
-                return Err(self.fail(WireError::TruncatedBody("no final CRLF after the trailers")));
-            }
-            let Some(text) = line.strip_suffix(b"\r\n") else {
-                return Err(self.fail(match line.last() {
-                    Some(b'\n') => WireError::BadTrailer("a line ends without CR".into()),
-                    _ if line.len() > MAX_TRAILER_LINE => {
-                        WireError::BadTrailer("a line is too long".into())
-                    }
-                    _ => WireError::TruncatedBody("a trailer line"),
-                }));
-            };
-            if text.is_empty() {
-                return Ok(());
-            }
-            total += n;
-            if total > MAX_TRAILERS {
-                return Err(self.fail(WireError::BadTrailer("the trailers are too large".into())));
-            }
-            let named = text
-                .iter()
-                .position(|b| *b == b':')
-                .is_some_and(|i| i > 0 && text[..i].iter().all(is_token_byte));
-            if !named {
-                return Err(self.fail(WireError::BadTrailer(lossy(text))));
-            }
+    /// One line after the zero chunk, `before` bytes of trailers already
+    /// read: the bytes read with it, or `None` for the blank one that ends
+    /// them.
+    fn trailer(&mut self, before: usize) -> io::Result<Option<usize>> {
+        read_line_bounded(&mut self.reader, MAX_TRAILER_LINE, &mut self.line)?;
+        let line = std::mem::take(&mut self.line);
+        if line.is_empty() {
+            return Err(self.fail(WireError::TruncatedBody("no final CRLF after the trailers")));
         }
+        if line.len() > MAX_TRAILER_LINE {
+            return Err(self.fail(WireError::BadTrailer("a line is too long".into())));
+        }
+        let Some(text) = line.strip_suffix(b"\r\n") else {
+            return Err(self.fail(match line.last() {
+                Some(b'\n') => WireError::BadTrailer("a line ends without CR".into()),
+                _ => WireError::TruncatedBody("a trailer line"),
+            }));
+        };
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let total = before + line.len();
+        if total > MAX_TRAILERS {
+            return Err(self.fail(WireError::BadTrailer("the trailers are too large".into())));
+        }
+        let named = text
+            .iter()
+            .position(|b| *b == b':')
+            .is_some_and(|i| i > 0 && text[..i].iter().all(is_token_byte));
+        if !named {
+            return Err(self.fail(WireError::BadTrailer(lossy(text))));
+        }
+        Ok(Some(total))
     }
 
     /// Consume the CRLF that ends a chunk's data.
     fn terminator(&mut self) -> io::Result<()> {
-        let mut crlf = [0u8; 2];
-        match self.reader.read_exact(&mut crlf) {
-            Ok(()) if &crlf == b"\r\n" => Ok(()),
-            Ok(()) => Err(self.fail(WireError::BadChunkTerminator)),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                Err(self.fail(WireError::TruncatedBody("no CRLF after chunk data")))
-            }
-            Err(e) => Err(e),
+        let room = 2usize.saturating_sub(self.line.len()) as u64;
+        self.reader
+            .by_ref()
+            .take(room)
+            .read_to_end(&mut self.line)?;
+        match std::mem::take(&mut self.line).as_slice() {
+            b"\r\n" => Ok(()),
+            [_, _] => Err(self.fail(WireError::BadChunkTerminator)),
+            _ => Err(self.fail(WireError::TruncatedBody("no CRLF after chunk data"))),
         }
     }
 }
@@ -207,10 +228,7 @@ impl<R: BufRead> Read for ChunkedReader<R> {
                     self.state = State::Size;
                 }
                 State::Size => match self.size_line()? {
-                    0 => {
-                        self.trailers()?;
-                        self.state = State::Done;
-                    }
+                    0 => self.state = State::Trailers(0),
                     size => {
                         if self.total.saturating_add(size) > self.limit {
                             let limit = self.limit;
@@ -219,6 +237,9 @@ impl<R: BufRead> Read for ChunkedReader<R> {
                         self.state = State::Data(size);
                     }
                 },
+                State::Trailers(before) => {
+                    self.state = self.trailer(before)?.map_or(State::Done, State::Trailers);
+                }
                 State::Data(left) => {
                     let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
                     let n = self.reader.read(&mut buf[..want])?;
@@ -323,7 +344,11 @@ pub fn read_body<R: BufRead>(
         other => Body::new(reader, other),
     };
     let mut out = Vec::new();
-    (&mut body).take(limit + 1).read_to_end(&mut out)?;
+    // One byte over the limit is enough to refuse; at `usize::MAX` there is
+    // none.
+    (&mut body)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut out)?;
     match out.len() as u64 > limit {
         true => Err(too_large),
         false => Ok(out),

@@ -25,6 +25,11 @@ pub const CHUNKED_VALID: &[(&str, &[u8], &[u8])] = &[
         b"5 ;x\r\nhello\r\n0\r\n\r\n",
         b"hello",
     ),
+    (
+        "blanks after the size, no extension",
+        b"5 \t\r\nhello\r\n0  \r\n\r\n",
+        b"hello",
+    ),
     ("a trailer", b"3\r\nabc\r\n0\r\nX-Sum: 1\r\n\r\n", b"abc"),
 ];
 
@@ -100,6 +105,31 @@ const BAD_FRAMING: &[(&str, &[&str], &[u8])] = &[
         b"",
     ),
     (
+        "Content-Length after a no-break space",
+        &["Content-Length: \u{a0}5"],
+        b"hello",
+    ),
+    (
+        "Content-Length before a U+0085",
+        &["Content-Length: 5\u{85}"],
+        b"hello",
+    ),
+    (
+        "chunked after a U+0085",
+        &["Transfer-Encoding: \u{85}chunked"],
+        b"5\r\nhello\r\n0\r\n\r\n",
+    ),
+    (
+        "chunked twice, once after a no-break space",
+        &["Transfer-Encoding: \u{a0}chunked, chunked"],
+        b"5\r\nhello\r\n0\r\n\r\n",
+    ),
+    (
+        "chunked with a parameter",
+        &["Transfer-Encoding: chunked;q=1"],
+        b"5\r\nhello\r\n0\r\n\r\n",
+    ),
+    (
         "chunked is not the last coding",
         &["Transfer-Encoding: chunked, gzip"],
         b"5\r\nhello\r\n0\r\n\r\n",
@@ -142,6 +172,14 @@ pub fn requests_malformed() -> Vec<(String, Vec<u8>)> {
             REQUEST,
             &["Transfer-Encoding: chunked", "Content-Length: 5"],
             b"0\r\n\r\n",
+        ),
+    ));
+    out.push((
+        "Transfer-Encoding in HTTP/1.0".into(),
+        message(
+            "POST /v1/x HTTP/1.0",
+            &["Transfer-Encoding: chunked"],
+            b"5\r\nhello\r\n0\r\n\r\n",
         ),
     ));
     out.push((
