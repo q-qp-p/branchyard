@@ -11,6 +11,11 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[package.metadata.cargo-machete]
+# Used by crates/branchyard-wire/tests/properties, which the targets include
+# by path; cargo-machete reads only this directory.
+ignored = ["branchyard-wire"]
+
 [workspace]
 members = ["wire"]
 

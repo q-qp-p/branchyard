@@ -671,6 +671,7 @@ fn stored(id: &str, tenant: &str, lock: &str, creates: &[&str]) -> StoredOperati
             requires: Vec::new(),
             waiting: None,
             priority: 0,
+            resumes: 0,
         },
         idempotency: Some(Idempotency {
             caller: format!("{tenant}/ci"),
