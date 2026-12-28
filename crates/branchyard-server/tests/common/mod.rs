@@ -4,12 +4,17 @@
 //! loopback. Requires `git` and `sh`.
 
 #![allow(dead_code)]
-#![allow(clippy::expect_used, clippy::unwrap_in_result, clippy::unwrap_used)] // tests: a panic is the failure report
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_in_result,
+    clippy::unwrap_used
+)] // tests: a panic is the failure report
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -118,6 +123,47 @@ impl Fixture {
         ));
         config
     }
+}
+
+/// The `branchyard-server` binary, as a process of its own that a test can
+/// kill, on an ephemeral port, serving the fixture's repository with the
+/// fake agent, with `extra` arguments; and its URL.
+pub fn spawn_with(f: &Fixture, grace: &str, extra: &[&str]) -> (Child, String) {
+    let token = f.dir.join("token");
+    std::fs::write(&token, format!("{TOKEN}\n")).unwrap();
+    let mut child =
+        branchyard_testkit::hermetic(&mut Command::new(env!("CARGO_BIN_EXE_branchyard-server")))
+            .args([
+                "--listen",
+                "127.0.0.1:0",
+                "--quiet",
+                "--shutdown-grace",
+                grace,
+            ])
+            .args(extra)
+            .arg("--repo")
+            .arg(format!("app={}", f.root.display()))
+            .arg("--data-dir")
+            .arg(&f.data)
+            .arg("--token-file")
+            .arg(&token)
+            .arg("--harness-command")
+            .arg(format!("gemini-cli={}", fake_agent().display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let url = line
+        .trim()
+        .strip_prefix("listening on ")
+        .unwrap_or_else(|| panic!("server did not start: {line:?}"))
+        .to_owned();
+    (child, url)
 }
 
 /// A server on its own runtime. Shut down on drop.

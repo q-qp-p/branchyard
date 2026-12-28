@@ -2,7 +2,7 @@
 
 Branchyard's engine keeps its state in one durable store and runs every branch operation as journaled steps under a fenced lease. A process that dies mid-turn leaves a record that the next engine to open the repository can reconcile: it kills what the dead engine left running, says truthfully what happened to the turn, and never runs the model turn again.
 
-> **Status.** Implemented in local mode and the server, and tested hermetically against a fake ACP agent: a real engine process killed with SIGKILL mid-turn and recovered, two yards on one repository, a superseded lease, replayed steps, cancellation through the SDK, `by`, HTTP and `by --remote`, steered input from another process, cursor reads, and the import of earlier state. The PostgreSQL store passes the same conformance suite as SQLite, and the engine and server tests that run on it, against PostgreSQL 16. Not yet run with a real harness, on macOS, across hosts, or under load.
+> **Status.** Implemented in local mode and the server, and tested hermetically against a fake ACP agent: a real engine process killed with SIGKILL mid-turn and recovered, two yards on one repository, a superseded lease, replayed steps, cancellation through the SDK, `by`, HTTP and `by --remote`, steered input from another process, cursor reads, and the import of earlier state. The PostgreSQL store passes the same conformance suite as SQLite, and the engine and server tests that run on it, against PostgreSQL 16. Run live on 28 December 2026 with Claude Code 2.1.358 and, for the crash and the retry, Gemini CLI 0.74.1: `by` killed mid-turn and right after a plan's approval, and a server killed mid-turn with automatic resume ([round 7](dogfood/round7/README.md)). Not done: a run on macOS, across hosts, or under load.
 
 The rules this page implements, shared with other durable agent runtimes, are listed with their tests in the [durability contract](durability-contract.md).
 
@@ -275,7 +275,7 @@ A store written by an earlier version with valid values reads unchanged. A row a
 
 ## Not guaranteed
 
-- **Continuing a turn.** Recovery never resumes or resubmits a turn (a server does, for a task that asked for [automatic resume](server.md#automatic-resume)), and its partial work is only what the snapshot captured.
+- **Continuing a turn.** Recovery never resumes or resubmits a turn (a server does, for a task, send or fork that asked for [automatic resume](server.md#automatic-resume)), and its partial work is only what the snapshot captured.
 - **Recovery across hosts.** An engine on another host is recovered only once its lease expires (30 seconds without a heartbeat), and its processes there are not killed.
 - **Processes that leave their group and clear `BRANCHYARD_SPAWN`** from their environment, such as a daemon started with a scrubbed environment. On macOS and other systems without `/proc`, the marker is not searched for, so a harness started in the instant between its spawn and the `start` step's outcome, and processes that left its group, are not found there either.
 - **Sandboxed harnesses.** Destroying an orphaned Microsandbox sandbox was tested only against a stand-in provider and, in a build without the feature, the report that it could not be destroyed; not against Microsandbox itself. Bringing a Substrate actor's work back was tested against the fake cluster only. What comes back is the files as they were when the bridge ended the harness; work the harness had not yet written is lost, and a result is not applied over a worktree that changed since the turn began.

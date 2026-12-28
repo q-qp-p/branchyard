@@ -433,7 +433,7 @@ See [prepared environments](environments.md) and [worker labels](server.md#worke
 | `require_labels` on task, send, fork, reincarnate and spawn requests; `Operation::requires`, `waiting` | none | only a worker carrying every label claims the operation; `waiting` says why one waits once `unclaimable_after` passes |
 | `GET /v1/repos/{repo}/operations?branch=B`, `Repo::operations` (`OperationList`) | none | the caller's tenant's unfinished operations of a repository |
 | `--require-label` on `by run`, `fan`, `send`, `fork`, `reincarnate` | none | with `--remote`; refused locally |
-| `auto_resume` on a task request; `Operation::resumes`; `by run --auto-resume N` | none | with `--remote`, refused locally: how many times a worker goes on with a task whose worker died ([automatic resume](server.md#automatic-resume)); 0, the default, leaves it `interrupted` |
+| `auto_resume` on a task, send or fork request; `Operation::resumes`; `--auto-resume N` on `by run`, `by fan`, `by send` and `by fork` | none | with `--remote`, refused locally: how many times a worker goes on with an operation whose worker died ([automatic resume](server.md#automatic-resume)); 0, the default, leaves it `interrupted` |
 | `Yard::cut_off` (`CutOff`) | none | SDK only: what a branch's last turn left for whoever takes its work over |
 | `by serve`/`by worker`/`branchyard-server` `--label`, `--unclaimable-after`; `labels`, `unclaimable_after_seconds` in the configuration | none | the worker's labels; how long before an unclaimable operation says why |
 | `by show BRANCH --remote` for a branch not created yet | `unknown_branch` | the queued operation that will create it, with `requires` and `waiting` |

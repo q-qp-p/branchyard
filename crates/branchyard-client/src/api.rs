@@ -250,8 +250,8 @@ pub struct TaskRequest {
     /// the same session and worktree, under this request's own policy. 0,
     /// the default, leaves the branch `interrupted` for a person to retry;
     /// at most 10. Work the lost turn did outside its worktree is not
-    /// undone. Refused with `harnesses`. See
-    /// `docs/server.md#automatic-resume`.
+    /// undone. With `harnesses`, each branch is gone on with by its own
+    /// state. Refused in a map. See `docs/server.md#automatic-resume`.
     #[serde(default, skip_serializing_if = "is_never")]
     pub auto_resume: u32,
     /// An operator's execution preset to run on, by ID, as
@@ -429,6 +429,12 @@ pub struct SendRequest {
     /// the prompt. Refused with `retry`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback: Option<branchyard::Feedback>,
+    /// How many times a worker may go on with the send by itself after the
+    /// one running it died, like [`TaskRequest::auto_resume`]: only when the
+    /// turn cut off is this send's own. Refused in a plan's decision. See
+    /// `docs/server.md#automatic-resume`.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub auto_resume: u32,
 }
 
 /// `POST /v1/repos/{repo}/branches/{branch}/fork`.
@@ -495,6 +501,11 @@ pub struct ForkRequest {
     /// `docs/server.md#scheduling`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i32>,
+    /// How many times a worker may go on with the fork by itself after the
+    /// one running it died, like [`TaskRequest::auto_resume`]: a fork that
+    /// was not made is made. See `docs/server.md#automatic-resume`.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub auto_resume: u32,
 }
 
 /// `POST /v1/repos/{repo}/branches/{branch}/reincarnate`: a new branch from

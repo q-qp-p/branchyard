@@ -394,6 +394,8 @@ replace = '''            _ if contained && false => {}'''
 package = "branchyard"
 tests = ["graph::a_prerequisite_merged_by_hand_no_longer_blocks_whatever_its_record_says"]
 
+# ---- Going on after a dead worker (docs/server.md, "Automatic resume") ----
+
 [[rule]]
 id = "a-takeover-is-counted"
 what = "A dead worker's task is gone on with as often as it asked, and no more."
@@ -486,8 +488,8 @@ find = '''.and_then(|s| placement::recover(yard, &record, &s.intent, parked.as_r
 replace = '''.and_then(|_| None::<String>)'''
 package = "branchyard"
 tests = [
-    "substrate::recovery_brings_back_the_work_of_an_engine_that_died_and_deletes_its_actor",
-    "recipe::recovery_brings_back_the_work_of_an_engine_that_died_and_destroys_its_machine",
+    "recovery_brings_back_the_work_of_an_engine_that_died_and_deletes_its_actor",
+    "recovery_brings_back_the_work_of_an_engine_that_died_and_destroys_its_machine",
 ]
 
 [[rule]]
@@ -547,3 +549,128 @@ replace = '''let kept = (!restarted || true)
 '''
 package = "branchyard"
 tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-send-goes-on-only-with-its-own-turn"
+what = "A send taken over submits a prompt again only when the turn cut off is its own."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Prompt(prompt) if own(prompt) => Ok(Go::Again(prompt.clone())),'''
+replace = '''        CutOff::Prompt(prompt) if own(prompt) || reached => Ok(Go::Again(prompt.clone())),'''
+package = "branchyard-server"
+tests = ["resume::tests::a_send_goes_on_only_with_its_own_turn"]
+
+[[rule]]
+id = "a-send-that-ended-is-not-sent-again"
+what = "A send whose turn had ended when its worker died keeps that turn."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Ended if reached => Ok(Go::Done),'''
+replace = '''        CutOff::Ended if reached && false => Ok(Go::Done),'''
+package = "branchyard-server"
+tests = ["a_send_whose_turn_had_ended_is_not_sent_again"]
+
+[[rule]]
+id = "a-sends-feedback-is-recorded-once"
+what = "A send taken over does not record feedback its dead worker had recorded."
+contract = []
+file = "crates/branchyard-server/src/work.rs"
+find = '''                if !noted {'''
+replace = '''                if !noted || !prompt.is_empty() {'''
+package = "branchyard-server"
+tests = ["a_send_that_never_reached_its_branch_is_sent_once"]
+
+[[rule]]
+id = "a-fan-keeps-its-ended-members"
+what = "A branch of a fan or task that had ended when its worker died is not run again."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''        CutOff::Ended | CutOff::Stopped => Ok(Go::Done),
+        CutOff::Running => Err(still_running(name)),'''
+replace = '''        CutOff::Ended | CutOff::Stopped => yard
+            .branch(name)
+            .map(|branch| Go::Again(branch.info().prompt.clone()))
+            .map_err(sdk),
+        CutOff::Running => Err(still_running(name)),'''
+package = "branchyard-server"
+tests = ["a_fan_is_gone_on_with_member_by_member"]
+
+[[rule]]
+id = "a-fans-missing-member-starts-from-its-base"
+what = "A member made at a takeover starts from the commit of the others."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                base: Some(base.clone()),'''
+replace = '''                base: Some(base.clone()).filter(|_| false),'''
+package = "branchyard-server"
+tests = ["a_fan_is_gone_on_with_member_by_member"]
+
+[[rule]]
+id = "a-takeover-leaves-someone-elses-branch"
+what = "A planned name that someone else's branch has is not the operation's: nothing is sent to it."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''    if !ours(yard.branch(name).map_err(sdk)?.info()) {'''
+replace = '''    if !ours(yard.branch(name).map_err(sdk)?.info()) && false {'''
+package = "branchyard-server"
+tests = ["a_fan_with_someone_elses_branch_in_it_is_left_alone", "a_task_taken_over_never_goes_on_with_someone_elses_branch"]
+
+[[rule]]
+id = "a-fork-without-its-prompt-is-forked-again"
+what = "A fork cut off before its harness had the prompt is made again, from the source's conversation."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                (None, 0) => {'''
+replace = '''                (None, 0) if false => {'''
+package = "branchyard-server"
+tests = ["a_native_fork_never_loses_its_sources_conversation"]
+
+[[rule]]
+id = "a-fork-is-not-continued-without-its-conversation"
+what = "A native fork whose session is not known is left for a person."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''                (None, _) if !request.fresh_session => {'''
+replace = '''                (None, _) if !request.fresh_session && false => {'''
+package = "branchyard-server"
+tests = ["a_native_fork_never_loses_its_sources_conversation"]
+
+[[rule]]
+id = "a-waiting-lead-is-woken-after-a-takeover"
+what = "A lead that waited for children its worker took with it is told how they ended."
+contract = []
+file = "crates/branchyard-server/src/resume.rs"
+find = '''    if branch.info().status == BranchStatus::WaitingOnChildren {'''
+replace = '''    if branch.info().status == BranchStatus::WaitingOnChildren && false {'''
+package = "branchyard-server"
+tests = ["a_lead_waiting_for_a_child_that_was_lost_is_woken"]
+
+[[rule]]
+id = "a-takeover-owns-what-was-made-for-it"
+what = "A branch the dead worker made is bound to the operation, so its preset's values stay hidden."
+contract = []
+file = "crates/branchyard-server/src/work.rs"
+find = '''        if operation.resumes > 0 && !matches!('''
+replace = '''        if operation.resumes > 10_000 && !matches!('''
+package = "branchyard-server"
+tests = ["console::tests::direct_task_projection::a_takeover_binds_the_branch_the_dead_worker_made"]
+
+[[rule]]
+id = "another-hosts-pid-is-not-killed-here"
+what = "Recovery kills nothing by a pid that was recorded on another host."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        if process.host == proc::host() {'''
+replace = '''        if process.host == proc::host() || true {'''
+package = "branchyard-server"
+tests = ["a_worker_on_another_host_is_taken_over_once_its_leases_lapse"]
+
+[[rule]]
+id = "another-hosts-marker-is-not-looked-for-here"
+what = "Recovery looks for a turn's processes by their marker only on the host that started them."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        if let (true, Some(marker)) = (here, started'''
+replace = '''        if let (true, Some(marker)) = (here || true, started'''
+package = "branchyard-server"
+tests = ["a_worker_on_another_host_is_taken_over_once_its_leases_lapse"]

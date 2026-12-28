@@ -17,7 +17,7 @@ use branchyard_support::LockExt as _;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use branchyard::{Branch, CutOff, Spawn, TaskOptions, Yard};
+use branchyard::{Branch, Spawn, TaskOptions, Yard};
 use branchyard_client::api::{
     ErrorBody, ForkRequest, MapRequest, OperationKind, OperationResult, ReincarnateRequest,
     SendRequest, SpawnRequest, TaskRequest,
@@ -29,6 +29,7 @@ use crate::api::{App, RepoState};
 use crate::console::Projection;
 use crate::error::{self, ApiError};
 use crate::ops::{Executor, Finished};
+use crate::resume::{self, Go};
 use crate::store::StoredOperation;
 
 /// Every kind of operation, as its queue row describes it.
@@ -182,52 +183,11 @@ impl Work {
                     admitted_ms: Some(admitted_ms),
                     ..options
                 };
-                if let (Some(name), true) = (
-                    stored.operation.branches.first(),
-                    stored.operation.resumes > 0,
-                ) {
-                    let left = left_by_lost_worker(yard, name).map_err(sdk)?;
-                    let interrupted = |why: &str| ErrorBody {
-                        code: "interrupted".into(),
-                        message: format!("the worker running this operation stopped, and {why}"),
-                        detail: None,
-                    };
-                    // Planned names are not reserved: another caller may have
-                    // made a branch of this one before the task started.
-                    if left.is_some()
-                        && yard.branch(name).map_err(sdk)?.info().prompt != request.prompt
-                    {
-                        return Err(interrupted(&format!(
-                            "{name} is not the branch it was planned to make; nothing was sent \
-                             to it"
-                        )));
-                    }
-                    match left {
-                        // It died before the branch was made.
-                        None => {}
-                        Some(CutOff::Prompt(prompt)) => {
-                            let options = TaskOptions {
-                                name: None,
-                                base: None,
-                                ..options
-                            };
-                            return yard
-                                .branch(name)
-                                .and_then(|branch| branch.send(&prompt, options))
-                                .and_then(|branch| finished(vec![branch]))
-                                .map_err(|error| projection.error(sdk(error)));
-                        }
-                        Some(CutOff::Ended | CutOff::Stopped) => {
-                            return yard
-                                .branch(name)
-                                .and_then(|branch| finished(vec![branch]))
-                                .map_err(sdk)
-                        }
-                        Some(CutOff::Running) => {
-                            return Err(interrupted(&format!(
-                                "its turn on {name} is still running; it was not started again"
-                            )))
-                        }
+                if stored.operation.resumes > 0 {
+                    let gone_on = resume::task(yard, &stored.operation, &request, &options)
+                        .map_err(|error| projection.error(error))?;
+                    if let Some(branches) = gone_on {
+                        return finished(branches).map_err(|error| projection.error(sdk(error)));
                     }
                 }
                 let builder = yard.task(request.prompt.clone()).options(options);
@@ -250,8 +210,27 @@ impl Work {
                 };
                 let target = yard.branch(&branch).map_err(sdk)?;
                 send_allowed(app, &target, &branch, &request).map_err(api)?;
+                let mut noted = false;
+                if stored.operation.resumes > 0 {
+                    match resume::send(&target, &stored.operation, repo, &request)? {
+                        (Go::FromStart, since) => noted = since.feedback,
+                        (Go::Again(prompt), _) => {
+                            return target
+                                .send(&prompt, options)
+                                .and_then(|b| finished(vec![b]))
+                                .map_err(sdk)
+                        }
+                        (Go::Done, _) => {
+                            return resume::kept(yard, &branch, &options)
+                                .and_then(|b| finished(vec![b]))
+                                .map_err(sdk)
+                        }
+                    }
+                }
                 let prompt = sent_prompt(&target, &request).map_err(api)?;
-                record_feedback(&target, &prompt, &request).map_err(sdk)?;
+                if !noted {
+                    record_feedback(&target, &prompt, &request).map_err(sdk)?;
+                }
                 target
                     .send(&prompt, options)
                     .and_then(|b| finished(vec![b]))
@@ -265,6 +244,13 @@ impl Work {
                     trace_parent: trace_parent.clone(),
                     ..fork_options(app, repo, &request).map_err(api)?
                 };
+                if stored.operation.resumes > 0 {
+                    let gone_on =
+                        resume::fork(yard, &stored.operation, &branch, &request, &options)?;
+                    if let Some(fork) = gone_on {
+                        return finished(vec![fork]).map_err(sdk);
+                    }
+                }
                 yard.branch(&branch)
                     .and_then(|source| match request.at {
                         Some(turn) => source.fork_at(turn, &request.prompt, options),
@@ -453,26 +439,6 @@ impl Work {
     }
 }
 
-/// How long a dead worker's turn may keep its lease: the engine's lease
-/// time, and as much again for a slow store.
-const LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// What the worker that ran a task on `name` left there, once its lease has
-/// lapsed; `None` when it had not made the branch.
-fn left_by_lost_worker(yard: &Yard, name: &str) -> Result<Option<CutOff>, branchyard::Error> {
-    // Frees the name too, when that worker had only reserved it. Another
-    // branch that cannot be recovered does not concern this one.
-    branchyard_support::best_effort("recover after a lost worker", yard.recover());
-    let started = std::time::Instant::now();
-    loop {
-        match yard.cut_off(name) {
-            Err(branchyard::Error::UnknownBranch(_)) => return Ok(None),
-            Ok(CutOff::Running) if started.elapsed() < LEASE_WAIT => std::thread::sleep(LEASE_POLL),
-            left => return left.map(Some),
-        }
-    }
-}
-
 /// Runs claimed operations on a server's repositories and configuration.
 pub struct AppExecutor(pub Arc<App>);
 
@@ -553,6 +519,8 @@ impl Executor for AppExecutor {
     fn auto_resume(&self, work: &Value) -> u32 {
         match serde_json::from_value::<Work>(work.clone()) {
             Ok(Work::Task { request, .. }) => request.auto_resume,
+            Ok(Work::Send { request, .. }) => request.auto_resume,
+            Ok(Work::Fork { request, .. }) => request.auto_resume,
             _ => 0,
         }
     }
@@ -675,7 +643,7 @@ impl Executor for AppExecutor {
             }
             Ok(ids)
         };
-        let before_tasks = match task_ids() {
+        let mut before_tasks = match task_ids() {
             Ok(ids) => ids,
             Err(error) => {
                 return Finished {
@@ -766,6 +734,15 @@ impl Executor for AppExecutor {
                 None
             }
         };
+        // What a worker that died made for this operation is the operation's
+        // too: its task and what it spent. Not when the takeover ended
+        // `interrupted`: a branch there may be someone else's.
+        if operation.resumes > 0 && !matches!(&result, Err(e) if e.code == "interrupted") {
+            for name in &stored.creates {
+                before.remove(name);
+                before_tasks.remove(name);
+            }
+        }
         let projection_tasks = match task_ids() {
             Ok(mut ids) => {
                 ids.retain(|name, id| before_tasks.get(name) != Some(id));
@@ -1052,6 +1029,10 @@ pub(crate) fn map_spec(request: &MapRequest) -> Result<branchyard::MapSpec, ApiE
             return Err(ApiError::bad_request(format!("a map takes no {what}")));
         }
     }
+    resume::unsupported(
+        task.auto_resume,
+        "a map is not gone on with by itself: running it again skips its items done",
+    )?;
     if request.items.is_empty() {
         return Err(ApiError::bad_request("the map has no items"));
     }
@@ -1129,10 +1110,6 @@ pub(crate) fn preset_task_options(
     task_options_from(app, repo, request, Some(preset))
 }
 
-/// The most `auto_resume` a task may ask for: a turn that takes its worker
-/// down with it each time stops costing money.
-const MAX_AUTO_RESUME: u32 = 10;
-
 fn task_options_from(
     app: &App,
     repo: &RepoState,
@@ -1147,17 +1124,7 @@ fn task_options_from(
             "give harness for one branch or harnesses for several, not both",
         ));
     }
-    if request.auto_resume > MAX_AUTO_RESUME {
-        return Err(ApiError::bad_request(format!(
-            "auto_resume is at most {MAX_AUTO_RESUME}, not {}",
-            request.auto_resume
-        )));
-    }
-    if request.auto_resume > 0 && !request.harnesses.is_empty() {
-        return Err(ApiError::bad_request(
-            "auto_resume goes on with one branch; give harness, not harnesses",
-        ));
-    }
+    resume::bounded(request.auto_resume)?;
     let budget = request.budget.to_budget().map_err(ApiError::bad_request)?;
     if let Some(contract) = &request.result {
         contract
@@ -1233,6 +1200,10 @@ pub(crate) fn plan_send_options(
     repo: &RepoState,
     request: &SendRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::unsupported(
+        request.auto_resume,
+        "a plan's decision is not gone on with by itself",
+    )?;
     let request = SendRequest {
         prompt: "plan".into(),
         ..request.clone()
@@ -1277,6 +1248,7 @@ pub(crate) fn send_options(
     repo: &RepoState,
     request: &SendRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::bounded(request.auto_resume)?;
     if let Some(patch) = &request.session_patch {
         patch.check().map_err(ApiError::bad_request)?;
         if request.provision.is_some() {
@@ -1425,6 +1397,7 @@ pub(crate) fn fork_options(
     repo: &RepoState,
     request: &ForkRequest,
 ) -> Result<TaskOptions, ApiError> {
+    resume::bounded(request.auto_resume)?;
     if request.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is empty"));
     }

@@ -1105,7 +1105,7 @@ fn fan_request(
     let (policy, notice) = permissions(task)?;
     let provider = provider(task)?;
     let request = TaskRequest {
-        auto_resume: 0,
+        auto_resume: task.auto_resume,
         prompt: prompt.to_owned(),
         issue: None,
         harness: None,
@@ -1300,6 +1300,7 @@ fn send_request(
             require_labels: task.require_labels.clone(),
             priority: task.priority,
             feedback: None,
+            auto_resume: task.auto_resume,
         },
         notice,
     ))
@@ -1482,6 +1483,7 @@ fn fork_request(
         provision: provision(task)?,
         require_labels: task.require_labels.clone(),
         priority: task.priority,
+        auto_resume: task.auto_resume,
     };
     Ok((request, notice))
 }
@@ -1824,6 +1826,22 @@ mod tests {
         let wire = serde_json::to_value(request).unwrap();
         assert_eq!(wire["provision"], serde_json::json!({}));
         assert!(wire.get("session_patch").is_none());
+    }
+
+    #[test]
+    fn auto_resume_reaches_every_request_that_takes_it() {
+        let task = TaskArgs {
+            permissions: crate::args::Permissions::Yes,
+            auto_resume: 3,
+            ..Default::default()
+        };
+        let (send, _) = send_request(&task, Prompt::Text("more")).unwrap();
+        let (fork, _) = fork_request("other", false, None, &task).unwrap();
+        let (fan, ..) = fan_request("go", &["a".into(), "b".into()], &task).unwrap();
+        assert_eq!(
+            [send.auto_resume, fork.auto_resume, fan.auto_resume],
+            [3; 3]
+        );
     }
 
     fn info(name: &str, provider: &str, isolated: bool) -> BranchInfo {

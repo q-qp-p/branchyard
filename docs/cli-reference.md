@@ -150,6 +150,7 @@ by fan [OPTIONS] [PROMPT]
 | `--permissions <PRESET>` | Answer tool permission requests by a named preset: read-only, edit-worktree, or full (as --yes); see docs/egress.md#permission-presets |
 | `--allow-unapproved-tools` | Let the harness's own permissions decide what its profile cannot keep from your policy: a profile that routes no tool permission requests to Branchyard (Antigravity's stream, Pi, Amp), or one that keeps the policy only in a home Branchyard prepares, run in yours; see docs/harness-integration.md#composing-with-a-harnesss-own-permissions |
 | `--guard <MODE>` | Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard cannot hold (required), or run unguarded with an advisory note (best-effort, the default); see docs/modes.md#the-file-guard |
+| `--auto-resume <N>` | With --remote: if the worker running the fan dies, another goes on with it by itself, up to N times (at most 10): a branch that had ended is kept, one cut off gets its prompt again, and one not made yet is made (default `0`) |
 | `--isolated <BOOL>` | Private HOME, not a sandbox; the harness is then usually not logged in (one of `true`, `false`) |
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--provider <PROVIDER>` | Where the harness runs: local, microsandbox, container, agent-sandbox, substrate or recipe:NAME (default: local, or the branch's own) |
@@ -375,6 +376,7 @@ by send [OPTIONS] <BRANCH> [PROMPT]
 | `--wait` | Wait for the turn to end and show it (outside a harness, send always waits) |
 | `--json` | Print JSON |
 | `--detach` | Return as soon as the turn has started, leaving it running in the background; its output goes to a log under .branchyard/detached/ (local mode) |
+| `--auto-resume <N>` | With --remote: if the worker running the send dies, another goes on with it by itself, up to N times (at most 10): it submits the prompt again when the turn cut off is this send's own (default `0`) |
 | `--check <CMD>` | Command that must pass before the branch merges, such as "cargo test": split into words like a shell does, then run directly, not through a shell (use `sh -c "..."` for pipes) |
 | `--budget-usd <DOLLARS>` | Stop once the harness's own cost estimate, or on the model gateway its metered cost, exceeds this many dollars |
 | `--max-turns <N>` | Stop after N turns |
@@ -453,6 +455,7 @@ by fork [OPTIONS] <BRANCH> <PROMPT>
 | `--permissions <PRESET>` | Answer tool permission requests by a named preset: read-only, edit-worktree, or full (as --yes); see docs/egress.md#permission-presets |
 | `--allow-unapproved-tools` | Let the harness's own permissions decide what its profile cannot keep from your policy: a profile that routes no tool permission requests to Branchyard (Antigravity's stream, Pi, Amp), or one that keeps the policy only in a home Branchyard prepares, run in yours; see docs/harness-integration.md#composing-with-a-harnesss-own-permissions |
 | `--guard <MODE>` | Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard cannot hold (required), or run unguarded with an advisory note (best-effort, the default); see docs/modes.md#the-file-guard |
+| `--auto-resume <N>` | With --remote: if the worker running the fork dies, another goes on with it by itself, up to N times (at most 10): it makes the fork if that had not happened, else submits its prompt again (default `0`) |
 | `--isolated <BOOL>` | Private HOME, not a sandbox; the harness is then usually not logged in (one of `true`, `false`) |
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--provider <PROVIDER>` | Where the harness runs: local, microsandbox, container, agent-sandbox, substrate or recipe:NAME (default: local, or the branch's own) |
@@ -825,6 +828,7 @@ by task fork [OPTIONS] <TASK> <PROMPT>
 | `--permissions <PRESET>` | Answer tool permission requests by a named preset: read-only, edit-worktree, or full (as --yes); see docs/egress.md#permission-presets |
 | `--allow-unapproved-tools` | Let the harness's own permissions decide what its profile cannot keep from your policy: a profile that routes no tool permission requests to Branchyard (Antigravity's stream, Pi, Amp), or one that keeps the policy only in a home Branchyard prepares, run in yours; see docs/harness-integration.md#composing-with-a-harnesss-own-permissions |
 | `--guard <MODE>` | Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard cannot hold (required), or run unguarded with an advisory note (best-effort, the default); see docs/modes.md#the-file-guard |
+| `--auto-resume <N>` | With --remote: if the worker running the fork dies, another goes on with it by itself, up to N times (at most 10): it makes the fork if that had not happened, else submits its prompt again (default `0`) |
 | `--isolated <BOOL>` | Private HOME, not a sandbox; the harness is then usually not logged in (one of `true`, `false`) |
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--provider <PROVIDER>` | Where the harness runs: local, microsandbox, container, agent-sandbox, substrate or recipe:NAME (default: local, or the branch's own) |

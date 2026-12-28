@@ -7,7 +7,7 @@
 - A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.
 - A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
 - One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
-- `by run --remote URL --auto-resume N` (`auto_resume` on a task request) has another worker go on with the task when the one running it dies, at most N times. Without it the task ends `interrupted`, as before.
+- `--auto-resume N` with `--remote` on `by run`, `by fan`, `by send` and `by fork` (`auto_resume` on their requests) has another worker go on with the operation when the one running it dies, at most N times. A fan keeps the branches that had ended, and a send is submitted again only when the turn cut off is its own. Without it the operation ends `interrupted`, as before. [What it does for each](docs/server.md#automatic-resume), and what stays with a person: maps, plan decisions and a lead's children.
 - A crash while a plan is approved, rejected or sent back no longer loses the decision or leaves it half made. The decision, its log entry and the turn it starts are written together, and of two decisions on one plan the second is refused.
 - An engine that read a branch just before another merged it or ran a turn on it no longer writes its old copy back over that.
 - After a power cut a branch's commits, its worktree and the branch it was merged to are all there. git left them to the operating system, so a merge could leave `main` empty. Files of a worktree that had not reached the disk are written again.

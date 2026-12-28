@@ -265,8 +265,8 @@ pub use changes::{
     MAX_TOTAL_LINES,
 };
 pub use checkpoint::{
-    entries as checkpoint_entries, recorded as recorded_checkpoints, CheckpointEntry, Checkpoints,
-    Rewound,
+    asks, entries as checkpoint_entries, recorded as recorded_checkpoints, CheckpointEntry,
+    Checkpoints, Rewound,
 };
 pub use compare::{attempt as compare_attempt, diff_files, mark_unique, Attempt, AttemptCheck};
 pub use contract::{ResultCapture, ResultContract, ResultPurpose};
@@ -449,6 +449,14 @@ impl Yard {
     /// its work over: the turn is recovered first if that engine stopped.
     pub fn cut_off(&self, branch: &str) -> Result<CutOff, Error> {
         recover::cut_off(self, branch)
+    }
+
+    /// Start the next turn of `branch` under `options` if it is parked on
+    /// children that have all settled, as the engine that parked it would
+    /// have: for whoever goes on with its work after that engine stopped.
+    /// True when a turn started; wait for it with [`Branch::wait_subtree`].
+    pub fn wake(&self, branch: &str, options: &TaskOptions) -> Result<bool, Error> {
+        wake::look(self, branch, Some(options))
     }
 
     /// Start every `waiting` branch whose prerequisites have all settled,

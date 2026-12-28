@@ -1279,6 +1279,11 @@ pub struct FanFlags {
     limits: Limits,
     #[command(flatten)]
     perms: Perms,
+    /// With --remote: if the worker running the fan dies, another goes on with it by itself, up
+    /// to N times (at most 10): a branch that had ended is kept, one cut off gets its prompt
+    /// again, and one not made yet is made
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Launch")]
+    auto_resume: u32,
     #[command(flatten)]
     launch: Launch,
     #[command(flatten)]
@@ -1298,7 +1303,7 @@ impl Flags for FanFlags {
     fn check(self) -> Result<TaskArgs, String> {
         let no_files = self.no_files;
         let mut task = RunFlags {
-            auto_resume: 0,
+            auto_resume: self.auto_resume,
             harness: None,
             route: self.route,
             issue: self.issue,
@@ -1644,6 +1649,11 @@ impl Flags for SendFlags {
 /// Other commands sharing [`SendFlags`] retain their replacement semantics.
 #[derive(Args, Clone, Debug, Default, PartialEq)]
 pub struct SendSessionFlags {
+    /// With --remote: if the worker running the send dies, another goes on with it by itself, up
+    /// to N times (at most 10): it submits the prompt again when the turn cut off is this
+    /// send's own
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Launch")]
+    auto_resume: u32,
     #[command(flatten)]
     send: SendFlags,
 }
@@ -1652,6 +1662,7 @@ impl Flags for SendSessionFlags {
     type Output = TaskArgs;
     fn check(self) -> Result<TaskArgs, String> {
         let mut task = self.send.check()?;
+        task.auto_resume = self.auto_resume;
         if let Some(spec) = &task.provision {
             let mut rest = spec.clone();
             rest.model = None;
@@ -1678,6 +1689,11 @@ pub struct ForkFlags {
     limits: Limits,
     #[command(flatten)]
     perms: Perms,
+    /// With --remote: if the worker running the fork dies, another goes on with it by itself, up
+    /// to N times (at most 10): it makes the fork if that had not happened, else submits its
+    /// prompt again
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Launch")]
+    auto_resume: u32,
     #[command(flatten)]
     launch: Launch,
     #[command(flatten)]
@@ -1690,7 +1706,7 @@ impl Flags for ForkFlags {
     type Output = TaskArgs;
     fn check(self) -> Result<TaskArgs, String> {
         RunFlags {
-            auto_resume: 0,
+            auto_resume: self.auto_resume,
             harness: None,
             route: RouteFlags::default(),
             issue: None,

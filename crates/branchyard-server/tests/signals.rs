@@ -16,51 +16,12 @@ use std::time::{Duration, Instant};
 use branchyard_client::api::OperationState;
 use branchyard_client::{new_key, Client};
 use branchyard_testkit::wait;
-use common::{fake_agent, started, task, Fixture, TOKEN};
+use common::{fake_agent, spawn_with, started, task, Fixture, TOKEN};
 
 /// The server binary on an ephemeral port, serving the fixture's
 /// repository with the fake agent, and its URL.
 fn spawn(f: &Fixture, grace: &str) -> (Child, String) {
     spawn_with(f, grace, &[])
-}
-
-/// [`spawn`] with more arguments.
-fn spawn_with(f: &Fixture, grace: &str, extra: &[&str]) -> (Child, String) {
-    let token = f.dir.join("token");
-    std::fs::write(&token, format!("{TOKEN}\n")).unwrap();
-    let mut child =
-        branchyard_testkit::hermetic(&mut Command::new(env!("CARGO_BIN_EXE_branchyard-server")))
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--quiet",
-                "--shutdown-grace",
-                grace,
-            ])
-            .args(extra)
-            .arg("--repo")
-            .arg(format!("app={}", f.root.display()))
-            .arg("--data-dir")
-            .arg(&f.data)
-            .arg("--token-file")
-            .arg(&token)
-            .arg("--harness-command")
-            .arg(format!("gemini-cli={}", fake_agent().display()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let url = line
-        .trim()
-        .strip_prefix("listening on ")
-        .unwrap_or_else(|| panic!("server did not start: {line:?}"))
-        .to_owned();
-    (child, url)
 }
 
 /// Send `signal` and time the exit; kills the server after `limit`.

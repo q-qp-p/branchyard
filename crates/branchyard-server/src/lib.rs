@@ -54,8 +54,8 @@
 //! - Isolation between callers, or from the server's user. Any token holder
 //!   can make harnesses act as that user; `allow_client_commands` also lets
 //!   them choose executables.
-//! - Resuming a turn after a crash: a recovered turn is interrupted, never
-//!   continued or resubmitted.
+//! - Resuming a turn after a crash unless its request asked for it
+//!   (`auto_resume`): a recovered turn is interrupted, not resubmitted.
 //! - Multiple servers per data directory. Operations persist through the
 //!   [`store::OperationStore`] trait to SQLite in the data directory, which
 //!   one server holds; or, with the `postgres` feature and `database`, to
@@ -98,6 +98,7 @@ pub mod ops;
 mod pg_connect;
 pub mod preview;
 mod problems;
+mod resume;
 pub mod serve;
 mod services_routes;
 pub mod storage_routes;

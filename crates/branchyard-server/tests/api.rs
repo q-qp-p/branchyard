@@ -1493,27 +1493,53 @@ fn the_timeline_gives_each_turns_span_outcome_and_cost() {
 }
 
 #[test]
-fn auto_resume_is_bounded_and_for_one_branch() {
+fn auto_resume_is_bounded_and_refused_where_nothing_acts_on_it() {
     let f = Fixture::new();
     let server = Server::start(f.config());
-    let refused = |request: branchyard_client::api::TaskRequest| {
-        server
-            .client()
-            .repo("app")
-            .submit_task(&request, &new_key())
-            .unwrap_err()
-            .to_string()
-    };
-    let one = branchyard_client::api::TaskRequest {
+    let client = server.client();
+    let repo = client.repo("app");
+    run(&client, &task("WRITE a.txt=1", "b"));
+    let many = branchyard_client::api::TaskRequest {
         auto_resume: 11,
         ..task("hi", "many")
     };
-    assert!(refused(one.clone()).contains("auto_resume is at most 10, not 11"));
-    let fan = branchyard_client::api::TaskRequest {
-        auto_resume: 1,
-        harness: None,
-        harnesses: vec!["gemini-cli".into(), "gemini-cli-acp".into()],
-        ..one
+    let send = SendRequest {
+        prompt: "hi".into(),
+        auto_resume: 11,
+        ..SendRequest::default()
     };
-    assert!(refused(fan).contains("auto_resume goes on with one branch"));
+    let fork = ForkRequest {
+        prompt: "hi".into(),
+        auto_resume: 11,
+        ..ForkRequest::default()
+    };
+    for refused in [
+        repo.submit_task(&many, &new_key()).unwrap_err(),
+        repo.send("b", &send, &new_key()).unwrap_err(),
+        repo.fork("b", &fork, &new_key()).unwrap_err(),
+    ] {
+        let said = refused.to_string();
+        assert!(said.contains("auto_resume is at most 10, not 11"), "{said}");
+    }
+
+    let map: branchyard_client::api::MapRequest = serde_json::from_value(serde_json::json!({
+        "items": [{"id": "one", "value": "1"}],
+        "task": {"prompt": "Look at {{item}}", "auto_resume": 1},
+    }))
+    .unwrap();
+    let said = repo.submit_map(&map, &new_key()).unwrap_err().to_string();
+    assert!(said.contains("a map is not gone on with"), "{said}");
+    let plan = branchyard_client::knowledge_api::PlanApproveRequest {
+        edited: None,
+        send: SendRequest {
+            auto_resume: 1,
+            ..SendRequest::default()
+        },
+    };
+    let said = repo.approve_plan("b", &plan, &new_key()).unwrap_err();
+    let said = said.to_string();
+    assert!(
+        said.contains("a plan's decision is not gone on with"),
+        "{said}"
+    );
 }

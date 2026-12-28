@@ -529,6 +529,20 @@ pub(crate) fn asked_text(prompt: &str) -> &str {
     }
 }
 
+/// Whether the submitted prompt `submitted` asks `asked`: it is that text,
+/// after whatever the engine put before it (a fresh session's summary, a
+/// note about a lost turn, the messages that were waiting).
+pub fn asks(submitted: &str, asked: &str) -> bool {
+    let (text, asked) = (asked_text(submitted), asked_text(asked));
+    let inbox = |text: &str| {
+        text.starts_with(crate::inbox::OPEN_TAG)
+            && text
+                .strip_suffix(asked)
+                .is_some_and(|before| before.trim_end().ends_with(crate::inbox::CLOSE_TAG))
+    };
+    text == asked || inbox(text)
+}
+
 /// A turn's prompt after a summary.
 pub(crate) fn compose(context: &str, prompt: &str) -> String {
     format!("{}{TASK_HEADING}{prompt}", context.trim_end())
@@ -818,6 +832,29 @@ mod tests {
             deletions: 0,
             sandbox: None,
         }
+    }
+
+    #[test]
+    fn a_submitted_prompt_asks_what_follows_the_engines_own_text() {
+        let note = "<branchyard-recovered>\nA turn was lost.\n</branchyard-recovered>\n\n";
+        let mail = "<branchyard-inbox>\n#1 from kid: hi\n</branchyard-inbox>\n\n";
+        let summary = compose("The summary.", "fix it");
+        for submitted in [
+            "fix it",
+            &format!("{note}fix it"),
+            &format!("{mail}fix it"),
+            &format!("{note}{mail}fix it"),
+            &summary,
+        ] {
+            assert!(asks(submitted, "fix it"), "{submitted}");
+            assert!(!asks(submitted, "it"), "{submitted}");
+            assert!(!asks(submitted, "fix it too"), "{submitted}");
+        }
+        assert!(!asks("please fix it", "fix it"));
+        assert!(
+            asks("fix it", &format!("{note}fix it")),
+            "kept with its note"
+        );
     }
 
     #[test]
