@@ -514,6 +514,8 @@ fn request_heads_are_validated_on_the_way_out() {
         ("X-A", "b\r\nInjected: 1"),
         ("X-A", "b\nc"),
         ("X-A", "b\0"),
+        ("X-A", "b\x0b"),
+        ("X-A", "b\x7f"),
         ("X A", "b"),
         ("X:A", "b"),
         ("", "b"),
