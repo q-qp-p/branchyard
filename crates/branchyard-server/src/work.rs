@@ -17,7 +17,7 @@ use branchyard_support::LockExt as _;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use branchyard::{Branch, Spawn, TaskOptions, Yard};
+use branchyard::{Branch, CutOff, Spawn, TaskOptions, Yard};
 use branchyard_client::api::{
     ErrorBody, ForkRequest, MapRequest, OperationKind, OperationResult, ReincarnateRequest,
     SendRequest, SpawnRequest, TaskRequest,
@@ -148,12 +148,12 @@ impl Work {
         self,
         app: &App,
         repo: &RepoState,
-        principal: Option<&crate::config::Principal>,
-        trace: Option<&str>,
-        admitted_ms: u64,
+        stored: &StoredOperation,
         projection: &mut Projection,
     ) -> Result<OperationResult, ErrorBody> {
-        let trace_parent = trace.map(str::to_owned);
+        let principal = stored.principal.as_ref();
+        let admitted_ms = stored.operation.created_at_ms;
+        let trace_parent = stored.trace.clone();
         let sdk = |e: branchyard::Error| *error::sdk(&e).body;
         let api = |e: ApiError| *e.body;
         let yard = &repo.yard;
@@ -182,6 +182,43 @@ impl Work {
                     admitted_ms: Some(admitted_ms),
                     ..options
                 };
+                if let (Some(name), true) = (
+                    stored.operation.branches.first(),
+                    stored.operation.resumes > 0,
+                ) {
+                    match left_by_lost_worker(yard, name).map_err(sdk)? {
+                        // It died before the branch was made.
+                        None => {}
+                        Some(CutOff::Prompt(prompt)) => {
+                            let options = TaskOptions {
+                                name: None,
+                                base: None,
+                                ..options
+                            };
+                            return yard
+                                .branch(name)
+                                .and_then(|branch| branch.send(&prompt, options))
+                                .and_then(|branch| finished(vec![branch]))
+                                .map_err(|error| projection.error(sdk(error)));
+                        }
+                        Some(CutOff::Ended | CutOff::Stopped) => {
+                            return yard
+                                .branch(name)
+                                .and_then(|branch| finished(vec![branch]))
+                                .map_err(sdk)
+                        }
+                        Some(CutOff::Running) => {
+                            return Err(ErrorBody {
+                                code: "interrupted".into(),
+                                message: format!(
+                                    "the worker running this operation lost it, but its turn on \
+                                     {name} is still running; it was not started again"
+                                ),
+                                detail: None,
+                            })
+                        }
+                    }
+                }
                 let builder = yard.task(request.prompt.clone()).options(options);
                 let ran = match request.harnesses.is_empty() {
                     true => builder.run().map(|b| vec![b]),
@@ -405,6 +442,25 @@ impl Work {
     }
 }
 
+/// How long a dead worker's turn may keep its lease: the engine's lease
+/// time, and as much again for a slow store.
+const LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What the worker that ran a task on `name` left there, once its lease has
+/// lapsed; `None` when it had not made the branch.
+fn left_by_lost_worker(yard: &Yard, name: &str) -> Result<Option<CutOff>, branchyard::Error> {
+    // Frees the name too, when that worker had only reserved it.
+    yard.recover()?;
+    let started = std::time::Instant::now();
+    loop {
+        match yard.cut_off(name) {
+            Err(branchyard::Error::UnknownBranch(_)) => return Ok(None),
+            Ok(CutOff::Running) if started.elapsed() < LEASE_WAIT => std::thread::sleep(LEASE_POLL),
+            left => return left.map(Some),
+        }
+    }
+}
+
 /// Runs claimed operations on a server's repositories and configuration.
 pub struct AppExecutor(pub Arc<App>);
 
@@ -479,6 +535,13 @@ impl Executor for AppExecutor {
         match crate::console::for_task(&self.0, &principal.tenant, &request) {
             Ok((_, preset)) => Ok(Projection::of_preset(&preset)),
             Err(_) => Ok(Projection::default()),
+        }
+    }
+
+    fn auto_resume(&self, work: &Value) -> u32 {
+        match serde_json::from_value::<Work>(work.clone()) {
+            Ok(Work::Task { request, .. }) => request.auto_resume,
+            _ => 0,
         }
     }
 
@@ -656,16 +719,7 @@ impl Executor for AppExecutor {
                 .map_err(|e| {
                     *ApiError::internal(format!("unreadable operation description: {e}")).body
                 })
-                .and_then(|work| {
-                    work.run(
-                        app,
-                        repo,
-                        stored.principal.as_ref(),
-                        stored.trace.as_deref(),
-                        operation.created_at_ms,
-                        &mut projection,
-                    )
-                })
+                .and_then(|work| work.run(app, repo, stored, &mut projection))
         };
         let (result, lost) = run_under_leases(app, repo, &operation.branches, &leases, run);
         // A run whose lease was lost is not accepted: another runner may be
@@ -1063,6 +1117,10 @@ pub(crate) fn preset_task_options(
     task_options_from(app, repo, request, Some(preset))
 }
 
+/// The most `auto_resume` a task may ask for: a turn that takes its worker
+/// down with it each time stops costing money.
+const MAX_AUTO_RESUME: u32 = 10;
+
 fn task_options_from(
     app: &App,
     repo: &RepoState,
@@ -1075,6 +1133,17 @@ fn task_options_from(
     if request.harness.is_some() && !request.harnesses.is_empty() {
         return Err(ApiError::bad_request(
             "give harness for one branch or harnesses for several, not both",
+        ));
+    }
+    if request.auto_resume > MAX_AUTO_RESUME {
+        return Err(ApiError::bad_request(format!(
+            "auto_resume is at most {MAX_AUTO_RESUME}, not {}",
+            request.auto_resume
+        )));
+    }
+    if request.auto_resume > 0 && !request.harnesses.is_empty() {
+        return Err(ApiError::bad_request(
+            "auto_resume goes on with one branch; give harness, not harnesses",
         ));
     }
     let budget = request.budget.to_budget().map_err(ApiError::bad_request)?;

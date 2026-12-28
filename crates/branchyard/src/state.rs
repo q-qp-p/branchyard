@@ -85,6 +85,10 @@ pub(crate) struct Record {
     /// prompt again: `by send <branch> --retry` submits it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<String>,
+    /// The cut-off turn whose prompt `retry` holds had been asked to stop,
+    /// so only a person starts it again. Cleared by the next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Command override, reused by sends and forks.
     pub command: Option<Vec<String>>,
     /// Private `HOME` when the branch runs isolated.

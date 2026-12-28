@@ -244,6 +244,15 @@ pub struct TaskRequest {
     /// `docs/server.md#worker-labels`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub require_labels: Vec<String>,
+    /// How many times a worker may go on with the task by itself after the
+    /// one running it died: it submits the cut-off turn's prompt again, in
+    /// the same session and worktree, under this request's own policy. 0,
+    /// the default, leaves the branch `interrupted` for a person to retry;
+    /// at most 10. Work the lost turn did outside its worktree is not
+    /// undone. Refused with `harnesses`. See
+    /// `docs/server.md#automatic-resume`.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub auto_resume: u32,
     /// An operator's execution preset to run on, by ID, as
     /// `GET /v1/execution-presets` lists them (`by run --env ID`): the
     /// server supplies the provider, secrets, worker labels and model, and
@@ -991,6 +1000,14 @@ pub struct Operation {
     /// higher priorities first; see `docs/server.md#scheduling`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i32,
+    /// How many times a worker took it over from one that died and went on
+    /// with it, of the request's `auto_resume`.
+    #[serde(default, skip_serializing_if = "is_never")]
+    pub resumes: u32,
+}
+
+fn is_never(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &i32) -> bool {

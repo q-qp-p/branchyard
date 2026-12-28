@@ -341,3 +341,75 @@ find = '''return blocked(format!("failed: {reason}")),'''
 replace = '''{ let _ = reason; }'''
 package = "branchyard"
 tests = ["graph::a_prerequisite_that_fails_blocks_its_dependents_until_the_graph_changes"]
+
+# ---- What the fault sweep found (docs/durability.md, "The fault sweep") ----
+
+[[rule]]
+id = "an-unfinished-worktree-is-not-work"
+what = "Recovery undoes a worktree that was still being made; it never snapshots one."
+contract = ["T4"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    if unfinished {'''
+replace = '''    if unfinished && false {'''
+package = "branchyard"
+tests = ["fault_sweep::a_checkout_cut_short_is_made_again_not_taken_for_work"]
+
+[[rule]]
+id = "a-retry-runs-the-turns-own-prompt"
+what = "A turn's prompt is stored with its lease, so a turn that never ran is retried with its own prompt."
+contract = ["T3"]
+file = "crates/branchyard/src/run.rs"
+find = '''    record.retry = Some(prompt.to_owned());'''
+replace = '''    let _ = prompt;'''
+package = "branchyard"
+tests = ["fault_sweep::a_second_turn_survives_a_crash_before_every_commit"]
+
+[[rule]]
+id = "a-broken-turn-is-settled-from-its-journal"
+what = "An engine that cannot go on after submitting a prompt settles the turn as recovery would."
+contract = ["T2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''    if submitted {'''
+replace = '''    if submitted && false {'''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_one_failed_commit_wherever_it_is"]
+
+[[rule]]
+id = "git-compares-as-it-moves-the-target"
+what = "A commit made to the target after the last read of it is not overwritten: git compares as it moves the ref."
+contract = []
+file = "crates/branchyard-workspace/src/integrate.rs"
+find = '''.args([merged.as_str(), expected.as_str()])'''
+replace = '''.args([merged.as_str()])'''
+package = "branchyard"
+tests = ["fault_sweep::a_commit_to_the_target_during_a_merge_is_never_lost"]
+
+[[rule]]
+id = "an-integrated-prerequisite-unblocks"
+what = "A prerequisite whose candidate the parent's branch holds counts as integrated, whatever its record says."
+contract = []
+file = "crates/branchyard/src/graph.rs"
+find = '''            _ if contained => {}'''
+replace = '''            _ if contained && false => {}'''
+package = "branchyard"
+tests = ["graph::a_prerequisite_merged_by_hand_no_longer_blocks_whatever_its_record_says"]
+
+[[rule]]
+id = "a-takeover-is-counted"
+what = "A dead worker's task is gone on with as often as it asked, and no more."
+contract = []
+file = "crates/branchyard-server/src/ops.rs"
+find = '''if stored.operation.resumes < allowed {'''
+replace = '''if stored.operation.resumes < allowed.saturating_mul(2) {'''
+package = "branchyard-server"
+tests = ["a_killed_servers_task_is_gone_on_with_as_often_as_it_asked"]
+
+[[rule]]
+id = "a-stopped-turn-is-not-gone-on-with"
+what = "A turn someone had asked to stop is left for a person, however its engine died."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''        Some(_) if record.stopped => CutOff::Stopped,'''
+replace = '''        Some(_) if record.stopped && false => CutOff::Stopped,'''
+package = "branchyard"
+tests = ["durable::a_cut_off_turn_says_whether_it_may_be_gone_on_with"]

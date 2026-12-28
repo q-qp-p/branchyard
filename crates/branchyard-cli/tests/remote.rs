@@ -2683,16 +2683,19 @@ fn work_requiring_a_label_no_worker_carries_says_why_in_by_show() {
     assert!(running.0.try_wait().unwrap().is_none());
     drop(running);
     // Locally there are no workers to choose among.
-    let local = command(BY, &there)
-        .args(with_agent(&["run", "x", "--require-label", "gpu"]))
-        .output()
-        .unwrap();
-    assert_eq!(local.status.code(), Some(2));
-    assert!(
-        text(&local.stderr).contains("add --remote URL"),
-        "{}",
-        text(&local.stderr)
-    );
+    // Nor a worker to go on with the task if this one dies.
+    for flag in [["--require-label", "gpu"], ["--auto-resume", "2"]] {
+        let local = command(BY, &there)
+            .args(with_agent(&["run", "x", flag[0], flag[1]]))
+            .output()
+            .unwrap();
+        assert_eq!(local.status.code(), Some(2));
+        let said = text(&local.stderr);
+        assert!(
+            said.contains(flag[0]) && said.contains("add --remote URL"),
+            "{said}"
+        );
+    }
 }
 
 #[cfg(unix)]

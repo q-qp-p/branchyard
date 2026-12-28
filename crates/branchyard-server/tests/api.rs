@@ -1491,3 +1491,29 @@ fn the_timeline_gives_each_turns_span_outcome_and_cost() {
     );
     assert_eq!(status, 404);
 }
+
+#[test]
+fn auto_resume_is_bounded_and_for_one_branch() {
+    let f = Fixture::new();
+    let server = Server::start(f.config());
+    let refused = |request: branchyard_client::api::TaskRequest| {
+        server
+            .client()
+            .repo("app")
+            .submit_task(&request, &new_key())
+            .unwrap_err()
+            .to_string()
+    };
+    let one = branchyard_client::api::TaskRequest {
+        auto_resume: 11,
+        ..task("hi", "many")
+    };
+    assert!(refused(one.clone()).contains("auto_resume is at most 10, not 11"));
+    let fan = branchyard_client::api::TaskRequest {
+        auto_resume: 1,
+        harness: None,
+        harnesses: vec!["gemini-cli".into(), "gemini-cli-acp".into()],
+        ..one
+    };
+    assert!(refused(fan).contains("auto_resume goes on with one branch"));
+}

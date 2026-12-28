@@ -307,6 +307,12 @@
           },
           "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
         },
+        "auto_resume": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
+        },
         "preset": {
           "type": [
             "string",
@@ -2288,6 +2294,12 @@
                 "type": "string"
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
+            },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
             },
             "preset": {
               "type": [
@@ -25453,6 +25465,12 @@
           "type": "integer",
           "format": "int32",
           "description": "Its priority as admitted (after the tenant's cap; a spawn's\ninherited from its parent when its request named none). Claims take\nhigher priorities first; see `docs/server.md#scheduling`."
+        },
+        "resumes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many times a worker took it over from one that died and went on\nwith it, of the request's `auto_resume`."
         }
       },
       "required": [
@@ -27606,6 +27624,12 @@
           "type": "integer",
           "format": "int32",
           "description": "Its priority as admitted (after the tenant's cap; a spawn's\ninherited from its parent when its request named none). Claims take\nhigher priorities first; see `docs/server.md#scheduling`."
+        },
+        "resumes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many times a worker took it over from one that died and went on\nwith it, of the request's `auto_resume`."
         },
         "workspace_id": {
           "type": [
@@ -35562,6 +35586,12 @@
           "type": "integer",
           "format": "int32",
           "description": "Its priority as admitted (after the tenant's cap; a spawn's\ninherited from its parent when its request named none). Claims take\nhigher priorities first; see `docs/server.md#scheduling`."
+        },
+        "resumes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many times a worker took it over from one that died and went on\nwith it, of the request's `auto_resume`."
         },
         "workspace_id": {
           "type": "string",
@@ -53540,6 +53570,12 @@
               "type": "integer",
               "format": "int32",
               "description": "Its priority as admitted (after the tenant's cap; a spawn's\ninherited from its parent when its request named none). Claims take\nhigher priorities first; see `docs/server.md#scheduling`."
+            },
+            "resumes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker took it over from one that died and went on\nwith it, of the request's `auto_resume`."
             }
           },
           "required": [
@@ -68441,6 +68477,12 @@
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
             },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
+            },
             "preset": {
               "type": [
                 "string",
@@ -70731,6 +70773,12 @@
                 "type": "string"
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
+            },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
             },
             "preset": {
               "type": [
@@ -73042,6 +73090,12 @@
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
             },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
+            },
             "preset": {
               "type": [
                 "string",
@@ -75347,6 +75401,12 @@
                 "type": "string"
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
+            },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
             },
             "preset": {
               "type": [
@@ -77996,6 +78056,12 @@
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
             },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
+            },
             "preset": {
               "type": [
                 "string",
@@ -80427,6 +80493,12 @@
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
             },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
+            },
             "preset": {
               "type": [
                 "string",
@@ -82715,6 +82787,12 @@
                 "type": "string"
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
+            },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
             },
             "preset": {
               "type": [
@@ -85017,6 +85095,12 @@
                 "type": "string"
               },
               "description": "Worker labels the operation needs: only a worker started with every\none of them (`by worker --label gpu`) claims it. See\n`docs/server.md#worker-labels`."
+            },
+            "auto_resume": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "How many times a worker may go on with the task by itself after the\none running it died: it submits the cut-off turn's prompt again, in\nthe same session and worktree, under this request's own policy. 0,\nthe default, leaves the branch `interrupted` for a person to retry;\nat most 10. Work the lost turn did outside its worktree is not\nundone. Refused with `harnesses`. See\n`docs/server.md#automatic-resume`."
             },
             "preset": {
               "type": [

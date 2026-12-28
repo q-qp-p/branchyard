@@ -258,7 +258,7 @@ A store written by an earlier version with valid values reads unchanged. A row a
 
 ## Not guaranteed
 
-- **Continuing a turn.** A recovered turn is never resumed or resubmitted, and its partial work is only what the snapshot captured.
+- **Continuing a turn.** Recovery never resumes or resubmits a turn (a server does, for a task that asked for [automatic resume](server.md#automatic-resume)), and its partial work is only what the snapshot captured.
 - **Recovery across hosts.** An engine on another host is recovered only once its lease expires (30 seconds without a heartbeat), and its processes there are not killed.
 - **Processes that leave their group and clear `BRANCHYARD_SPAWN`** from their environment, such as a daemon started with a scrubbed environment. On macOS and other systems without `/proc`, the marker is not searched for, so a harness started in the instant between its spawn and the `start` step's outcome, and processes that left its group, are not found there either.
 - **Sandboxed harnesses.** Destroying an orphaned Microsandbox sandbox was tested only against a stand-in provider and, in a build without the feature, the report that it could not be destroyed; not against Microsandbox itself. Bringing a Substrate actor's work back was tested against the fake cluster only. What comes back is the files as they were when the bridge ended the harness; work the harness had not yet written is lost, and a result is not applied over a worktree that changed since the turn began.

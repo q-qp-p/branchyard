@@ -1496,6 +1496,7 @@ mod tests {
                 requires: vec![],
                 priority: 0,
                 waiting: None,
+                resumes: 0,
             },
         );
         assert_eq!(engines[0].tick().unwrap().settled, 1);

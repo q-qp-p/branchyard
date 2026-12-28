@@ -308,6 +308,7 @@ mod tests {
                 requires: vec![],
                 waiting: None,
                 priority: 0,
+                resumes: 0,
             },
             idempotency: Some(Idempotency {
                 caller: "tenant-a:human".into(),

@@ -196,6 +196,7 @@ pub(crate) fn new_record(store: &crate::state::Store, new: NewBranch<'_>) -> Res
         check_inherited: false,
         limits: None,
         retry: None,
+        stopped: false,
         command: new.command,
         home: new
             .home
@@ -1552,6 +1553,7 @@ fn prepare(
     record.info.status = BranchStatus::Running;
     // Written with the lease below.
     record.retry = Some(prompt.to_owned());
+    record.stopped = false;
     crate::delegation::remember_limits(&mut record, &options.budget);
     // A turn something other than a wake starts resets the count of
     // automatic wakes; a wake adds one.

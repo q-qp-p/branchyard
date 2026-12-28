@@ -934,6 +934,7 @@ fn run_request(
         provision: provision(task)?,
         seats: None,
         require_labels: task.require_labels.clone(),
+        auto_resume: task.auto_resume,
         preset: task.env.clone(),
         priority: task.priority,
         plan: task.plan,
@@ -1104,6 +1105,7 @@ fn fan_request(
     let (policy, notice) = permissions(task)?;
     let provider = provider(task)?;
     let request = TaskRequest {
+        auto_resume: 0,
         prompt: prompt.to_owned(),
         issue: None,
         harness: None,
@@ -1158,6 +1160,7 @@ pub fn map(env: &Env, remote: &Remote, args: &crate::args::MapArgs, json: bool) 
         remove_done: args.rm,
         retry_failed: args.retry_failed,
         task: TaskRequest {
+            auto_resume: 0,
             prompt: prompt.clone(),
             issue: None,
             harness: task.harness.clone(),
@@ -1694,6 +1697,7 @@ pub fn rig(env: &Env, remote: &Remote, plan: &RigPlan, prompt: &str, args: &RigA
         }))
         .collect();
     let request = TaskRequest {
+        auto_resume: 0,
         prompt: prompt.to_owned(),
         issue: None,
         harness: Some(root.harness.clone()),
@@ -1911,6 +1915,7 @@ mod tests {
             requires: Vec::new(),
             waiting: None,
             priority: 0,
+            resumes: 0,
         }
     }
 

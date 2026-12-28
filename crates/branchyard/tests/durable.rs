@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use branchyard::{
-    Activity, BranchStatus, Error, Event, LivenessState, Policy, RecordedEvent, SteerState,
+    Activity, BranchStatus, CutOff, Error, Event, LivenessState, Policy, RecordedEvent, SteerState,
     TurnOutcome, Yard,
 };
 use branchyard_testkit::wait;
@@ -289,6 +289,36 @@ fn recovery_says_when_the_turns_deadline_had_passed() {
             late,
             "{reason}"
         );
+    }
+}
+
+/// What a turn left tells whoever takes its work over whether to go on: not
+/// while it runs, nor once it ended, nor after someone asked it to stop.
+#[test]
+fn a_cut_off_turn_says_whether_it_may_be_gone_on_with() {
+    for cancelled in [false, true] {
+        let f = Fixture::new();
+        let mut child = start_child(&f, "ORPHAN", &[]);
+        wait::until("the prompt", || prompts(&events(&f.yard, "crashy")) == 1);
+        assert_eq!(f.yard.cut_off("crashy").unwrap(), CutOff::Running);
+        if cancelled {
+            // Held, so that the cancel is recorded and never seen.
+            let pid = child.id().to_string();
+            let held = Command::new("kill").args(["-STOP", &pid]).status();
+            assert!(held.unwrap().success());
+            assert_eq!(f.yard.cancel("crashy").unwrap(), ["crashy"]);
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let expected = match cancelled {
+            true => CutOff::Stopped,
+            false => CutOff::Prompt("ORPHAN".into()),
+        };
+        assert_eq!(f.yard.cut_off("crashy").unwrap(), expected);
+        // A person may still go on with it, and then it has ended.
+        let branch = f.yard.branch("crashy").unwrap();
+        branch.send("WRITE after.txt=1", f.options()).unwrap();
+        assert_eq!(f.yard.cut_off("crashy").unwrap(), CutOff::Ended);
     }
 }
 

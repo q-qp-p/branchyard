@@ -445,6 +445,12 @@ impl Yard {
         recover::all(self)
     }
 
+    /// What the engine that ran `branch`'s last turn left, for whoever takes
+    /// its work over: the turn is recovered first if that engine stopped.
+    pub fn cut_off(&self, branch: &str) -> Result<CutOff, Error> {
+        recover::cut_off(self, branch)
+    }
+
     /// Start every `waiting` branch whose prerequisites have all settled,
     /// its first turn on a thread of this process under `options`' policy,
     /// observer and tools (its limits and denials are its own), and mark
@@ -3976,6 +3982,20 @@ pub struct FeedEvent {
     pub position: u64,
     pub branch: String,
     pub event: RecordedEvent,
+}
+
+/// What a branch's last turn left, as [`Yard::cut_off`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CutOff {
+    /// An engine still holds the turn, or held it until so recently that
+    /// its lease has not lapsed.
+    Running,
+    /// The turn ended and its outcome is recorded.
+    Ended,
+    /// The turn was cut off after someone asked it to stop.
+    Stopped,
+    /// The turn was cut off: this is its prompt, whose outcome is unknown.
+    Prompt(String),
 }
 
 /// A branch [`Yard::recover`] took over.

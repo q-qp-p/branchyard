@@ -391,6 +391,7 @@ fn build_record_b1(
         check_inherited: false,
         limits: None,
         retry: None,
+        stopped: false,
         command: None,
         home: None,
         cost_baseline: None,

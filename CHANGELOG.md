@@ -7,6 +7,7 @@
 - A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.
 - A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
 - One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
+- `by run --remote URL --auto-resume N` (`auto_resume` on a task request) has another worker go on with the task when the one running it dies, at most N times. Without it the task ends `interrupted`, as before.
 - `by run` starts 52 `git` processes however many branches there are. It started one more for each branch: 61 with ten.
 
 ## 0.10.0 - 2026-12-18

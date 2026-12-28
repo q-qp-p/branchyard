@@ -31,8 +31,8 @@ use crate::engine::{self, Driven, End, STEP_START, STEP_SUBMIT, STEP_TURN_END};
 use crate::record::{self, Recorder};
 use crate::state::{Fence, Lease, LeaseRow, Record, Taken, LEASE_TTL};
 use crate::{
-    placement, proc, run, Activity, BranchStatus, Error, Event, NativeSession, RecordedEvent,
-    Recovery, Yard,
+    placement, proc, run, Activity, BranchStatus, CutOff, Error, Event, NativeSession,
+    RecordedEvent, Recovery, Yard,
 };
 
 /// Recover every branch that needs it. A branch that cannot be recovered
@@ -107,6 +107,18 @@ pub(crate) fn stale(yard: &Yard, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// [`Yard::cut_off`].
+pub(crate) fn cut_off(yard: &Yard, name: &str) -> Result<CutOff, Error> {
+    settle(yard, name)?;
+    let record = yard.store().read(name)?;
+    Ok(match record.retry {
+        _ if record.info.status == BranchStatus::Running => CutOff::Running,
+        None => CutOff::Ended,
+        Some(_) if record.stopped => CutOff::Stopped,
+        Some(prompt) => CutOff::Prompt(prompt),
+    })
+}
+
 /// Settle `name` if no live engine is running its turn: a lease a stopped
 /// engine left, or a `running` record no engine holds a lease for. Nothing
 /// happens while a live engine, in any process, holds its lease.
@@ -156,6 +168,7 @@ pub(crate) fn lease(yard: &Yard, row: &LeaseRow, why: &str) -> Result<Option<Rec
             killed.extend(proc::kill_group(process.pgid, &process.start));
         }
     }
+    record.stopped = store.backend().cancel_requested(&previous_fence)?.is_some();
     let steps = store.backend().steps(&row.branch, row.turn)?;
     let step = |name: &str| steps.iter().find(|s| s.step == name);
     // A rewind is finished from its journaled intent, never left half-done.

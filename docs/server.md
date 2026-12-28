@@ -766,7 +766,7 @@ Every error is `{"error": {"code", "message", "detail"?}}`. Codes are stable; me
 | `sync_lease_held` | (operation) | With `sync`: another runner holds the lease on one of the operation's branches; the message names it ([sync](sync.md#servers)) |
 | `sync_unavailable` | (operation) | With `sync`: the remote could not grant the lease, so the operation did not run |
 | `sync_lease_lost` | (operation) | With `sync`: while the operation ran, another runner took over the lease on one of its branches; the run was cancelled and its result not accepted, and the message names the new holder ([sync](sync.md#servers)) |
-| `interrupted` | (operation) | The server stopped before the operation finished, or its worker's claim expired after it started |
+| `interrupted` | (operation) | The server stopped before the operation finished, or its worker's claim expired after it started and its `auto_resume` was 0 or used up |
 | `internal`, `git_error`, `io_error`, `state_error`, `harness_error`, `not_a_repository` | 500 | Server-side failure |
 | `branch_exists`, `no_candidate`, `target_moved`, `conflict`, `dirty_target`, `already_merged`, `running`, `fenced` | 409 | SDK refusals; `target_moved` has `detail.expected`/`actual`, `conflict` has `detail.files`. `running`: another engine, such as a local `by`, runs a turn on the branch. `fenced`: the engine lost the branch's lease to another |
 | `invalid_name`, `unknown_harness` | 400 | SDK refusals |
@@ -839,7 +839,7 @@ A command following an operation (`run`, `fan`, `send`, `fork`, `reincarnate`, `
 | Branch locks | The same store's `branch_locks` (`by_branch_locks`), with the operation's admission and outcome | Yes, with their operations; a removal's expires after 10 minutes |
 | A turn in progress | The server process and its harness child | No: it is recovered, not continued |
 
-If the server dies before a worker starts an operation, the operation stays queued and runs once, after the restart or on another server. If it dies mid-turn, the operation becomes `interrupted` when its claim is next taken (at once when a server on the same data directory restarts, otherwise once the lease expires), and opening the repository recovers the branch: the engine kills the harness's process group if its pid and start time still match, ends the branch `interrupted` with a `recovered` event that says whether the prompt had been submitted, and never submits it again. The server, and each `by worker`, also recovers every 30 seconds (`Config::recover_interval`), which covers a local `by run` on a served repository that was killed, and on the same tick starts waiting dependents whose prerequisites settled while no engine could (`Yard::resume_graph`; [task graphs](graph.md#with-the-servers-queue)). [Durability](durability.md) describes the leases, the journal and the recovery rules, and what is not guaranteed.
+If the server dies before a worker starts an operation, the operation stays queued and runs once, after the restart or on another server. If it dies mid-turn, the operation becomes `interrupted` when its claim is next taken (at once when a server on the same data directory restarts, otherwise once the lease expires), and opening the repository recovers the branch: the engine kills the harness's process group if its pid and start time still match, ends the branch `interrupted` with a `recovered` event that says whether the prompt had been submitted, and does not submit it again unless the task asked for [automatic resume](#automatic-resume). The server, and each `by worker`, also recovers every 30 seconds (`Config::recover_interval`), which covers a local `by run` on a served repository that was killed, and on the same tick starts waiting dependents whose prerequisites settled while no engine could (`Yard::resume_graph`; [task graphs](graph.md#with-the-servers-queue)). [Durability](durability.md) describes the leases, the journal and the recovery rules, and what is not guaranteed.
 
 ## PostgreSQL
 
@@ -899,7 +899,29 @@ Limits:
 - **Webhooks** are delivered by every server that configures them, each from the shared cursor: configure them on one.
 - **Companion push** is sent once: each server claims the feed entries it read from the shared cursor (a compare-and-set) before sending ([companion](companion.md#notifications)). Servers that all send push need the same `vapid_key`.
 - **Throughput.** Each server uses one database connection for its registry; claims poll rather than `LISTEN`.
-- **No automatic failover of a running turn.** A turn whose server died is recovered as interrupted, never resumed elsewhere.
+- **A running turn moves only when its task asked for it.** A turn whose server died is recovered as interrupted; [`auto_resume`](#automatic-resume) has another worker go on with it.
+
+### Automatic resume
+
+```sh
+by run --remote https://by.internal "migrate the billing tests" --yes --auto-resume 2
+```
+
+`auto_resume` in a task request (`--auto-resume N` on `by run --remote`; 0 to 10, 0 by default) lets the worker that takes over a dead worker's operation go on with the task instead of ending it `interrupted`. The operation stays `running` under its own ID, so whoever waits for it keeps waiting, and `resumes` on it counts the takeovers. The worker first recovers the branch, which kills what is left of the harness and fences the dead worker, and then does what the branch calls for:
+
+| The dead worker left | The next one |
+|---|---|
+| no branch | runs the task from the start |
+| a turn that was cut off | submits its prompt again, in the same session and worktree, after a note saying what happened |
+| a turn that had ended | records its result; nothing runs |
+| a turn that someone had asked to stop, a shutdown included | leaves the branch `interrupted` |
+
+- **It repeats the prompt, not the work.** Files the lost turn wrote are still in the worktree. What it did elsewhere (a request it sent, a package it published) is not undone and may be done again: ask for this only for tasks that can stand it.
+- **It is bounded.** The count is written with the takeover, before anything runs, so a task that takes its worker down each time stops at `auto_resume`. The branch's own limits (`--max-turns`, `--budget-usd`) hold across resumes, and the request's own policy, secrets and principal are checked again as at the first start.
+- **One worker does it.** The takeover is the queue's claim, so of several servers on a database one goes on with the task, once the dead one's lease has expired (at once for a restart on the same host).
+- **Tasks with one harness only.** A fan is refused with `invalid_request`; a send, a fork or a delegated child whose worker died is recovered as interrupted. `by run` without `--remote` refuses the flag, since nothing outlives it to resume.
+
+Evidence: hermetic. `tests/signals.rs` kills the server binary with SIGKILL in the middle of two turns: the next server finishes one, and after a second kill the other, which had one resume, is `interrupted` and is not submitted a third time. Not done: a takeover by a server on another host, and a run with a real harness.
 
 ### Worker labels
 

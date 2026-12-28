@@ -254,6 +254,20 @@ impl Trial {
             Err(error) => return Err(format!("inspect: {error}")),
         };
         let before = info.as_ref().map(|i| i.status.clone());
+        // `failed` says that nothing ran. Once the prompt reached the harness
+        // the turn is lost or it ended, and is never called failed.
+        if let Some(status @ BranchStatus::Failed { .. }) = before.as_ref().filter(|s| !unsaved(s))
+        {
+            let events = yard.branch(NAME).and_then(|branch| branch.events());
+            let asked =
+                |e: &&crate::RecordedEvent| matches!(e.activity, crate::Activity::Prompt(_));
+            let prompts = events.map_err(|e| format!("events: {e}"))?;
+            let prompts = prompts.iter().filter(asked).count();
+            let earlier = usize::from(act != Act::Run);
+            check(prompts <= earlier, || {
+                format!("{status:?}, though its prompt was submitted")
+            })?;
+        }
         let (made, _) = act.makes();
         let has = |commit: &str| {
             let tree = self.git(&["ls-tree", "-r", "--name-only", commit]);

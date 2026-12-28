@@ -321,3 +321,73 @@ fn sigterm_stops_the_server_within_its_grace_period() {
     let (code, _, _) = stop(&mut again, "INT", Duration::from_secs(20));
     assert_eq!(code, Some(0));
 }
+
+/// A server killed in the middle of a turn: with `auto_resume` the next one
+/// goes on with the task, in the same operation, on what the turn left.
+/// Killed again, with none left, the operation is `interrupted` as any other.
+#[test]
+fn a_killed_servers_task_is_gone_on_with_as_often_as_it_asked() {
+    let f = Fixture::new();
+    let mark = f.dir.join("mark");
+    let submit = |client: &Client, name: &str, prompt: &str| {
+        let request = branchyard_client::api::TaskRequest {
+            auto_resume: 1,
+            ..task(prompt, name)
+        };
+        let repo = client.repo("app");
+        repo.submit_task(&request, &new_key()).unwrap()
+    };
+    let prompts = |client: &Client, name: &str| {
+        let log = client.repo("app").events(name, 0);
+        let log = log.map(|log| log.events).unwrap_or_default();
+        log.iter()
+            .filter(|e| matches!(e.activity, branchyard::Activity::Prompt(_)))
+            .count()
+    };
+
+    let (mut first, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let hangs = submit(&client, "hangs", "HANG");
+    // Hangs until `mark` says it may finish.
+    let ends = submit(
+        &client,
+        "ends",
+        &format!(
+            "SH echo here >> kept.txt; test -e '{}' || exec sleep 600",
+            mark.display()
+        ),
+    );
+    let kept = f.root.join(".branchyard/worktrees/ends/kept.txt");
+    wait::until("both turns to start", || {
+        prompts(&client, "hangs") == 1 && kept.exists()
+    });
+    first.kill().unwrap();
+    first.wait().unwrap();
+    std::fs::write(&mark, "").unwrap();
+
+    let (mut second, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let ended = client.wait(&ends.id).unwrap();
+    assert_eq!(ended.state, OperationState::Succeeded, "{ended:?}");
+    assert_eq!(ended.resumes, 1);
+    let branch = client.repo("app").branch("ends").unwrap();
+    assert_eq!(branch.status, branchyard::BranchStatus::Ready, "{branch:?}");
+    assert_eq!(prompts(&client, "ends"), 2);
+    let kept = std::fs::read_to_string(branch.worktree.join("kept.txt")).unwrap();
+    assert_eq!(kept, "here\nhere\n", "the first turn's work is still there");
+    wait::until("the other to be gone on with", || {
+        prompts(&client, "hangs") == 2
+    });
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    let (mut third, url) = spawn(&f, "60");
+    let client = Client::new(&url, TOKEN).unwrap();
+    let ended = client.wait(&hangs.id).unwrap();
+    assert_eq!(ended.state, OperationState::Interrupted, "{ended:?}");
+    let why = ended.error.unwrap().message;
+    assert!(why.contains("its auto_resume of 1 is used up"), "{why}");
+    assert_eq!(prompts(&client, "hangs"), 2, "not submitted a third time");
+    let (code, _, _) = stop(&mut third, "INT", Duration::from_secs(20));
+    assert_eq!(code, Some(0));
+}

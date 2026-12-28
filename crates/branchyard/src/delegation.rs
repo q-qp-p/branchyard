@@ -5970,6 +5970,7 @@ Checks on the merged result: \
             check_inherited: false,
             limits: None,
             retry: None,
+            stopped: false,
             command: None,
             home: None,
             cost_baseline: None,

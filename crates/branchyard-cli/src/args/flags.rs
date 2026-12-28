@@ -1145,6 +1145,11 @@ pub struct RunFlags {
         help_heading = "Permissions"
     )]
     deny: Vec<List>,
+    /// With --remote: if the worker running the task dies, another goes on with it by itself, up
+    /// to N times (at most 10), submitting the cut-off prompt again; without it the branch is left
+    /// for by send --retry
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Launch")]
+    auto_resume: u32,
     #[command(flatten)]
     launch: Launch,
     #[command(flatten)]
@@ -1174,6 +1179,7 @@ impl Flags for RunFlags {
             auto: self.route.auto,
             kind: self.route.kind,
             seed: self.route.seed,
+            auto_resume: self.auto_resume,
             ..TaskArgs::default()
         };
         self.limits.apply(&mut task);
@@ -1292,6 +1298,7 @@ impl Flags for FanFlags {
     fn check(self) -> Result<TaskArgs, String> {
         let no_files = self.no_files;
         let mut task = RunFlags {
+            auto_resume: 0,
             harness: None,
             route: self.route,
             issue: self.issue,
@@ -1563,6 +1570,7 @@ impl Flags for MapFlags {
     type Output = TaskArgs;
     fn check(self) -> Result<TaskArgs, String> {
         RunFlags {
+            auto_resume: 0,
             harness: self.harness,
             route: self.route,
             issue: None,
@@ -1682,6 +1690,7 @@ impl Flags for ForkFlags {
     type Output = TaskArgs;
     fn check(self) -> Result<TaskArgs, String> {
         RunFlags {
+            auto_resume: 0,
             harness: None,
             route: RouteFlags::default(),
             issue: None,
@@ -1727,6 +1736,7 @@ impl Flags for ReincarnateFlags {
     type Output = TaskArgs;
     fn check(self) -> Result<TaskArgs, String> {
         RunFlags {
+            auto_resume: 0,
             harness: self.harness,
             route: RouteFlags::default(),
             issue: None,
