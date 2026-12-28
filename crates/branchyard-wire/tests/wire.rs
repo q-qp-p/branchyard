@@ -606,6 +606,8 @@ fn urls_split_and_refuse() {
         "http://[::1",
         "http://[::1]x",
         "http://[]/",
+        "http://[127.0.0.1]/",
+        "http://[80]/",
         "http://a:b:80/",
         "http://h /p",
         "http://h/\r\nX: 1",
@@ -651,6 +653,9 @@ fn a_url_in_a_message_never_shows_its_user_information() {
         ("http:/ann:secret-pw@host/", "host/"),
         ("http//ann:secret-pw@host", "host"),
         ("//ann:secret-pw@host", "host"),
+        // A `://` that is the password's is not the end of a scheme.
+        ("ann:secret-pw://x@host/p", "host/p"),
+        ("http:/ann:secret-pw://x@host", "host"),
         // A URL that parses is as it is: the `@` is its path's or query's.
         ("https://host/path@x", "https://host/path@x"),
         ("https://host/p?to=a@b", "https://host/p?to=a@b"),
@@ -675,6 +680,8 @@ fn a_url_in_a_message_never_shows_its_user_information() {
         "http:/ann:secret-pw@host/",
         "http//ann:secret-pw@host",
         "//ann:secret-pw@host",
+        "ann:secret-pw://x@host/p",
+        "http:/ann:secret-pw://x@host",
     ] {
         let error = HttpUrl::parse(url).unwrap_err().to_string();
         assert!(

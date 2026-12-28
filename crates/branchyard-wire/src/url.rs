@@ -80,7 +80,9 @@ impl HttpUrl {
                 let (host, after) = v6
                     .split_once(']')
                     .ok_or_else(|| bad("has an unterminated IPv6 address"))?;
-                if host.is_empty()
+                // Without a colon it is not an IPv6 address, and written back
+                // it would lose its brackets and be another host.
+                if !host.contains(':')
                     || !host
                         .bytes()
                         .all(|b| b.is_ascii_hexdigit() || b":.%".contains(&b))
@@ -169,7 +171,15 @@ impl HttpUrl {
 /// URL that parses is returned as it is: an `@` in it is its path's or its
 /// query's.
 pub fn without_userinfo(url: &str) -> String {
-    let start = url.find("://").map_or(0, |at| at + 3);
+    // Only a scheme may stand before the `://`; a password can hold one too.
+    let scheme = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    };
+    let start = match url.split_once("://") {
+        Some((before, _)) if scheme(before) => before.len() + 3,
+        _ => 0,
+    };
     let end = url[start..].find('/').map_or(url.len(), |at| start + at);
     let at = match url[start..end].rfind('@') {
         Some(at) => Some(start + at),
