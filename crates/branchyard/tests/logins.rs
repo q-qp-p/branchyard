@@ -27,7 +27,6 @@ use serde::Deserialize;
 /// `sqlite3`, `python3` or `bun` exist.
 const HOST_TOOLS: &[&str] = &[
     "cat", "cut", "grep", "head", "hostname", "mkdir", "mktemp", "rm", "sed", "sleep", "tr",
-    "uname",
 ];
 
 #[derive(Deserialize)]
@@ -122,6 +121,8 @@ fn run(id: &str, case: &Case) -> (Vec<String>, inventory::HarnessState) {
             case.status_exit
         ),
     );
+    // The system a case is about, which is not always the one it runs on.
+    write_exec(&bin.join("uname"), "#!/bin/sh\necho Linux\n");
     for (name, body) in &case.programs {
         write_exec(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
     }

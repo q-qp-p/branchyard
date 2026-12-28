@@ -14,7 +14,12 @@ use branchyard_testkit::Scratch;
 fn turned_off_the_guard_refuses_a_write_scope_and_runs_the_rest() {
     std::env::set_var(ENV_GUARD, "off");
     let why = LocalProvider::write_guard().unwrap_err();
-    assert_eq!(why, "BRANCHYARD_GUARD=off turns it off");
+    // Elsewhere there is no guard to turn off, and that is the reason given.
+    let expected = match cfg!(target_os = "linux") {
+        true => "BRANCHYARD_GUARD=off turns it off",
+        false => "holding a process's writes to a scope needs Linux Landlock",
+    };
+    assert_eq!(why, expected);
 
     let scratch = Scratch::new("guard-off");
     let spec = |writable| ExecSpec {
@@ -27,10 +32,7 @@ fn turned_off_the_guard_refuses_a_write_scope_and_runs_the_rest() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
-    assert!(
-        error.to_string().contains("BRANCHYARD_GUARD=off"),
-        "{error}"
-    );
+    assert!(error.to_string().contains(expected), "{error}");
     assert!(!scratch.join("ran.txt").exists(), "nothing ran unguarded");
 
     let provider = LocalProvider::new();

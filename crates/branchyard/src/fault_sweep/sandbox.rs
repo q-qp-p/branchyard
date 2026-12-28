@@ -118,10 +118,13 @@ impl Trial {
     }
 }
 
-fn sweep_docker(mode: &str) {
-    sweep(&format!("Docker {mode}"), 10, |n| {
+/// One call in six from `part`: all of them in one test outlast a slow
+/// runner's limit for a test.
+fn sweep_docker(mode: &str, part: usize) {
+    sweep(&format!("Docker {mode}, part {part} of 6"), 2, |n| {
         let trial = Trial::sandboxed();
-        let status = trial.act_in_container(Act::Run, &format!("{mode}:{n}"));
+        let call = 6 * (n - 1) + part;
+        let status = trial.act_in_container(Act::Run, &format!("{mode}:{call}"));
         if !trial.fired() && !status.success() {
             return (true, Err(format!("failed with no fault ({status})")));
         }
@@ -132,22 +135,48 @@ fn sweep_docker(mode: &str) {
     });
 }
 
-#[test]
-fn a_sandboxed_turn_survives_a_crash_before_every_provider_call() {
-    sweep_docker("before");
+/// A test for each sixth of the calls.
+macro_rules! every_provider_call {
+    ($($name:ident: $mode:literal,)*) => {$(
+        mod $name {
+            use super::sweep_docker;
+
+            #[test]
+            fn first() {
+                sweep_docker($mode, 1);
+            }
+
+            #[test]
+            fn second() {
+                sweep_docker($mode, 2);
+            }
+
+            #[test]
+            fn third() {
+                sweep_docker($mode, 3);
+            }
+
+            #[test]
+            fn fourth() {
+                sweep_docker($mode, 4);
+            }
+
+            #[test]
+            fn fifth() {
+                sweep_docker($mode, 5);
+            }
+
+            #[test]
+            fn sixth() {
+                sweep_docker($mode, 6);
+            }
+        }
+    )*};
 }
 
-#[test]
-fn a_sandboxed_turn_survives_a_crash_after_every_provider_call() {
-    sweep_docker("after");
-}
-
-#[test]
-fn a_sandboxed_turn_survives_a_provider_call_that_fails() {
-    sweep_docker("fail");
-}
-
-#[test]
-fn a_sandboxed_turn_survives_a_provider_call_whose_answer_is_lost() {
-    sweep_docker("lost");
+every_provider_call! {
+    a_sandboxed_turn_survives_a_crash_before_every_provider_call: "before",
+    a_sandboxed_turn_survives_a_crash_after_every_provider_call: "after",
+    a_sandboxed_turn_survives_a_provider_call_that_fails: "fail",
+    a_sandboxed_turn_survives_a_provider_call_whose_answer_is_lost: "lost",
 }

@@ -690,6 +690,9 @@ class Workflow(unittest.TestCase):
         )
         for flag in ("--locked", "--offline", "--profile ci"):
             self.assertIn(flag, command)
+        # What the tests start is built first: a test that builds it is ended at its own limit.
+        built = text.index("--bin fake-acp-agent --bin branchyard-bridge --bin branchyard-mcp")
+        self.assertLess(built, text.index(command))
         # Nothing is left out to make it green.
         self.assertNotRegex(text, r" -E |--skip|continue-on-error|--retries")
 

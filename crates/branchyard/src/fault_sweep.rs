@@ -1059,20 +1059,39 @@ fn what_another_engine_does_after_a_read_is_never_undone() {
     }
 }
 
-#[test]
-fn a_plan_is_decided_once() {
-    let read = |n| Fault::Commit("pause-read", n);
-    let commit = |n| Fault::Commit("pause", n);
-    for (first, second) in [
-        (Act::Approve, Act::Approve),
-        (Act::Approve, Act::Reject),
-        // Approved as read, and written again since: refused.
-        (Act::Approve, Act::Replan),
-        (Act::Replan, Act::Approve),
-        (Act::Reject, Act::Approve),
-    ] {
-        sweep_pairs(first, second, 1, read);
-        sweep_pairs(first, second, 2, commit);
+/// Each named for the decision that is held and the one made meanwhile.
+mod a_plan_is_decided_once {
+    use super::*;
+
+    fn held(first: Act, second: Act) {
+        sweep_pairs(first, second, 1, |n| Fault::Commit("pause-read", n));
+        sweep_pairs(first, second, 2, |n| Fault::Commit("pause", n));
+    }
+
+    #[test]
+    fn approved_and_approved() {
+        held(Act::Approve, Act::Approve);
+    }
+
+    #[test]
+    fn approved_and_rejected() {
+        held(Act::Approve, Act::Reject);
+    }
+
+    /// Approved as read, and written again since: refused.
+    #[test]
+    fn approved_and_planned_again() {
+        held(Act::Approve, Act::Replan);
+    }
+
+    #[test]
+    fn planned_again_and_approved() {
+        held(Act::Replan, Act::Approve);
+    }
+
+    #[test]
+    fn rejected_and_approved() {
+        held(Act::Reject, Act::Approve);
     }
 }
 
@@ -1169,12 +1188,36 @@ mod a_turn_survives_a_crash_and_then_one_in_its_recovery {
     }
 }
 
-#[test]
-fn a_merge_survives_a_crash_and_then_one_in_its_recovery() {
-    for first in [(|n| Fault::Commit("after", n)) as fn(usize) -> Fault, |n| {
-        Fault::Git("after", n)
-    }] {
-        sweep_twice(Act::Merge, 4, first, |m| Fault::Commit("before", m));
+mod a_merge_survives_a_crash_and_then_one_in_its_recovery {
+    use super::*;
+
+    fn first(least: usize, fault: impl Fn(usize) -> Fault + Sync) {
+        sweep_twice(Act::Merge, least, fault, |m| Fault::Commit("before", m));
+    }
+
+    #[test]
+    fn after_a_commit() {
+        first(4, |n| Fault::Commit("after", n));
+    }
+
+    /// Every third `git` call from `part`.
+    fn after_git(part: usize) {
+        first(3, |n| Fault::Git("after", 3 * (n - 1) + part));
+    }
+
+    #[test]
+    fn after_a_git_call_first() {
+        after_git(1);
+    }
+
+    #[test]
+    fn after_a_git_call_second() {
+        after_git(2);
+    }
+
+    #[test]
+    fn after_a_git_call_third() {
+        after_git(3);
     }
 }
 

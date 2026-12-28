@@ -177,10 +177,7 @@ fn a_turn_without_changes_has_no_candidate() {
     assert_eq!(branch.diff().unwrap(), "");
     let answer = text(&branch.events().unwrap());
     assert!(answer.starts_with("echo: "), "{answer}");
-    assert!(
-        answer.contains("/.branchyard/tools/INDEX.md") && answer.contains("bin/tools search"),
-        "{answer}"
-    );
+    assert!(common::names_its_tools(&answer), "{answer}");
     assert!(answer.ends_with("\n\njust say something"), "{answer}");
     assert!(matches!(
         f.yard.merge("just-say-something", "main"),

@@ -591,6 +591,14 @@ fn setup_cut_short_by_a_killed_engine_is_recovered_and_runs_again() {
         .parse()
         .unwrap();
     assert!(running(sleeper));
+    // Off Linux only a recorded process is found again, and the setup can get
+    // this far before its record is written.
+    let db = f.root.join(".branchyard/state.db");
+    wait::until("the setup to be recorded", || {
+        rusqlite::Connection::open(&db)
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM processes", [], |r| r.get(0)))
+            .is_ok_and(|n: i64| n == 1)
+    });
     child.0.kill().unwrap();
     child.0.wait().unwrap();
 

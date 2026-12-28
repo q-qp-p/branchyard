@@ -446,7 +446,7 @@ file = "crates/branchyard/src/plan.rs"
 find = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round == self.round)'''
 replace = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round >= self.round)'''
 package = "branchyard"
-tests = ["fault_sweep::a_plan_is_decided_once"]
+tests = ["fault_sweep::a_plan_is_decided_once::approved_and_planned_again"]
 
 [[rule]]
 id = "a-planning-branch-is-born-planning"
@@ -477,7 +477,7 @@ file = "crates/branchyard/src/engine.rs"
 find = '''&& record.retry.is_none()'''
 replace = '''&& false'''
 package = "branchyard"
-tests = ["fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails"]
+tests = ["fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::first", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::second", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::third", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::fourth", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::fifth", "fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails::sixth"]
 
 [[rule]]
 id = "recovery-brings-back-a-lost-sandboxs-work"

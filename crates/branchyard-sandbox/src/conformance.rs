@@ -179,12 +179,13 @@ impl<'a> Sandbox<'a> {
         complete(self.spawn(script))
     }
 
-    /// Whether `pid` is a live, non-zombie process in the sandbox.
+    /// Whether `pid` is a live, non-zombie process in the sandbox: from
+    /// `/proc`, and from `ps` where there is none (macOS).
     fn alive(&self, pid: u32) -> bool {
         let script = format!(
-            "if [ -r /proc/{pid}/stat ]; then read -r s < /proc/{pid}/stat; \
-             s=${{s##*) }}; case $s in Z*) echo gone;; *) echo alive;; esac; \
-             else echo gone; fi"
+            "s=Z; if [ ! -d /proc/self ]; then s=$(ps -o stat= -p {pid}); \
+             elif [ -r /proc/{pid}/stat ]; then read -r s < /proc/{pid}/stat; s=${{s##*) }}; fi; \
+             case $s in ''|Z*) echo gone;; *) echo alive;; esac"
         );
         let (_, out, err) = self.run(&script);
         match out.trim() {
@@ -194,14 +195,18 @@ impl<'a> Sandbox<'a> {
         }
     }
 
-    /// Wait until `pid` runs the program `name`, by its `/proc/<pid>/comm`.
+    /// Wait until `pid` runs the program `name`, by its `/proc/<pid>/comm`
+    /// (`ps` where there is no `/proc`).
     /// A shell knows a background child's PID (`$!`) as soon as it forks,
     /// before the child has exec'd its program; until then, which under
     /// load can outlast the shell itself, the child is still named `sh`.
     fn await_exec(&self, pid: u32, name: &str) {
         let deadline = Instant::now() + self.setup.timeout;
         loop {
-            let (_, comm, _) = self.run(&format!("cat /proc/{pid}/comm 2>/dev/null"));
+            let (_, comm, _) = self.run(&format!(
+                "if [ -d /proc/self ]; then cat /proc/{pid}/comm 2>/dev/null; \
+                 else ps -o ucomm= -p {pid}; fi"
+            ));
             if comm.trim() == name {
                 return;
             }

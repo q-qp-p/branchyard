@@ -162,7 +162,7 @@ fn a_granted_turn_gets_packages_an_index_and_a_signed_token() {
             "SH echo url=$ANVIL_GATEWAY_URL\n\
              SH echo mode=$(ls -l \"$ANVIL_GATEWAY_TOKEN_FILE\" | cut -c1-10)\n\
              SH echo token=$(cat \"$ANVIL_GATEWAY_TOKEN_FILE\")\n\
-             SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
+             SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
              SH cat \"$HOME/.branchyard/connectors/INDEX.md\"\n\
              SH cat \"$HOME/.branchyard/connectors/github/SKILL.md\"",
         )
@@ -592,7 +592,7 @@ fn two_granted_connectors_also_get_the_composite() {
     let packager = gateway(&f, &["github", "linear", "slack"]);
     let branch = f
         .task(
-            "SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
+            "SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo\n\
              SH cat \"$HOME/.branchyard/connectors/_compose/SKILL.md\"",
         )
         .options(granted(&f, &["github:read", "linear:write"]))
@@ -651,7 +651,7 @@ fn a_composite_anvil_cannot_write_is_a_warning_not_a_failure() {
     f.yard
         .use_connectors(Gateway::local(&f.yard, URL, packager.clone()).expect("a local gateway"));
     let branch = f
-        .task("SH ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo")
+        .task("SH LC_ALL=C ls \"$HOME/.branchyard/connectors\" | tr '\\n' ' ' | sed 's/^/placed=/'; echo")
         .options(granted(&f, &["github", "linear"]))
         .name("uncomposed")
         .run()
@@ -1801,7 +1801,7 @@ exec cat
     let branch = f
         .task(&format!(
             "SH echo url=$ANVIL_GATEWAY_URL file=${{ANVIL_GATEWAY_TOKEN_FILE:-none}}\n\
-             SH ls -A \"$HOME/.branchyard\" | tr '\\n' ' ' | sed 's/^/home=/'; echo\n\
+             SH LC_ALL=C ls -A \"$HOME/.branchyard\" | tr '\\n' ' ' | sed 's/^/home=/'; echo\n\
              SH env | grep -ci credential_secret | sed 's/^/secrets=/'\n\
              SH cat {}",
             gate.display()

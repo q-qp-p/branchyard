@@ -1,8 +1,9 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 """Hermetic kubectl protocol fixture: no network, credentials or Kubernetes."""
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -233,6 +234,8 @@ if operation == "exec":
     assert command[:5] == ["setpriv", "--no-new-privs", "--", "sh", "-c"]
     command[5] = command[5].replace("/var/run/branchyard-identity/pod-uid", str(identity))
     os.environ["HOME"] = str(root / "home")
+    if shutil.which("setpriv") is None:  # macOS: checked above, and run without it.
+        command = command[3:]
     if native:
         command = native.translate(command)
     result = subprocess.run(command, check=False)
