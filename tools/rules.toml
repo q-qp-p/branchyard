@@ -674,3 +674,26 @@ find = '''        if let (true, Some(marker)) = (here, started'''
 replace = '''        if let (true, Some(marker)) = (here || true, started'''
 package = "branchyard-server"
 tests = ["a_worker_on_another_host_is_taken_over_once_its_leases_lapse"]
+
+[[rule]]
+id = "a-silence-begins-with-the-prompt"
+what = "The stall window starts when the prompt is sent, not at the handshake before it."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''                        phase = Phase::Running(n);
+                        last_activity = Instant::now();'''
+replace = '''                        phase = Phase::Running(n);'''
+package = "branchyard"
+tests = ["a_silence_begins_when_the_prompt_was_sent"]
+
+[[rule]]
+id = "a-stall-is-a-look-that-found-nothing"
+what = "A stall is declared only after a look for an event that found none, so the engine's own time is not the harness's silence."
+contract = []
+file = "crates/branchyard/src/engine.rs"
+find = '''                && quiet
+'''
+replace = '''                && (quiet || true)
+'''
+package = "branchyard"
+tests = ["a_stall_is_never_declared_for_time_the_engine_spends"]

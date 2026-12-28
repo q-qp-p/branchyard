@@ -868,33 +868,54 @@ fn a_stall_is_recorded_but_does_not_stop_the_turn_by_default() {
 }
 
 #[test]
-fn a_stall_is_never_declared_while_answering_a_permission_request() {
+fn a_stall_is_never_declared_for_time_the_engine_spends() {
     let f = Fixture::new();
-    // The policy's callback runs synchronously inside the engine's own
-    // loop, so it is never polled for a stall while blocked delivering an
-    // answer, however long that takes.
+    // The policy and the observer run inside the engine's own loop. While
+    // one of them takes longer than the stall window, answering a request or
+    // on a slow terminal, what the harness said is waiting to be read.
+    let spent = Arc::new(Mutex::new(Vec::new()));
+    let spend = {
+        let spent = spent.clone();
+        move || {
+            let from = branchyard_support::time::now_ms();
+            wait::settle(
+                "an answer, and a note of the start, slower than the stall window",
+                Duration::from_millis(400),
+            );
+            let to = branchyard_support::time::now_ms();
+            spent.lock().unwrap().push((from, to));
+        }
+    };
+    let slow = spend.clone();
     let branch = f
         .task("PERMISSION WRITE p.txt=1")
         .name("stall-permission-wait")
         .budget(Budget::default().stall_after(Duration::from_millis(150)))
-        .policy(Policy::ask(|_, _| {
-            wait::settle(
-                "an answer slower than the stall window",
-                Duration::from_millis(400),
-            );
+        .policy(Policy::ask(move |_, _| {
+            spend();
             PermissionDecision::Allow
         }))
+        .on_event(move |event| {
+            if matches!(event.activity, Activity::Prompt(_) | Activity::Startup(_)) {
+                slow();
+            }
+        })
         .run()
         .unwrap();
     assert_eq!(branch.info().status, BranchStatus::Ready);
     assert!(!branch.info().stalled);
+    let spent = spent.lock().unwrap();
+    assert_eq!(spent.len(), 3, "the prompt, the start, the answer");
     let events = branch.events().unwrap();
-    assert!(
-        !events
+    // On a machine that is slow enough the harness itself may be quiet for
+    // the window, which is a stall; its silence has none of the engine's time.
+    let blamed = events.iter().find(|e| match e.activity {
+        Activity::Stalled { since_ms } => spent
             .iter()
-            .any(|e| matches!(e.activity, Activity::Stalled { .. })),
-        "{events:?}"
-    );
+            .any(|(from, to)| since_ms < *to && e.at_ms > *from),
+        _ => false,
+    });
+    assert!(blamed.is_none(), "{blamed:?} of {spent:?}: {events:?}");
 }
 
 #[test]

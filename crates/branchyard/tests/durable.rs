@@ -299,7 +299,11 @@ fn a_cut_off_turn_says_whether_it_may_be_gone_on_with() {
     for cancelled in [false, true] {
         let f = Fixture::new();
         let mut child = start_child(&f, "ORPHAN", &[]);
-        wait::until("the prompt", || prompts(&events(&f.yard, "crashy")) == 1);
+        // Cut off before its session was recorded, the next turn would be
+        // given this prompt again, and hang on it.
+        wait::until("the harness's first words", || {
+            text(&events(&f.yard, "crashy")).contains("orphan ")
+        });
         assert_eq!(f.yard.cut_off("crashy").unwrap(), CutOff::Running);
         if cancelled {
             // Held, so that the cancel is recorded and never seen; and held

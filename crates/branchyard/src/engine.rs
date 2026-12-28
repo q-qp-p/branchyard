@@ -1672,8 +1672,12 @@ fn run(
     // resume or fork may have landed somewhere else.
     let mut confirmed = false;
     let mut kill = false;
-    // Stall detection: `last_activity` moves forward on every protocol
-    // event, including a permission answer. It is never checked while the
+    // Stall detection: `last_activity` moves forward when the prompt is
+    // submitted and on every protocol event, including a permission answer.
+    // A stall is declared only once a look for an event found none (`quiet`),
+    // so time the engine spends itself, on a slow disk say, while an event
+    // waits to be read is not the harness's silence. It is never checked
+    // while the
     // engine itself is blocked (delivering a permission answer synchronously
     // stops the loop from ticking at all), while a child branch is running
     // (`delegation::any_child_running`), or while the harness is blocked in
@@ -1684,6 +1688,7 @@ fn run(
     // nothing); that hold is bounded by the turn's duration limit, or else
     // by `HOLD_CAP`.
     let mut last_activity = started;
+    let mut quiet = false;
     let mut stalled = false;
     let mut held_since: Option<Instant> = None;
     let hold_cap = bounds.budget.hold_cap.unwrap_or(HOLD_CAP);
@@ -1898,6 +1903,7 @@ fn run(
             let n = *n;
             let idle = now.duration_since(last_activity);
             if !stalled
+                && quiet
                 && idle >= window
                 && !holding
                 && !delegation::any_child_running(&store, &record.info.name)
@@ -2027,8 +2033,14 @@ fn run(
         }
 
         let event = match session.next_event(TICK) {
-            Ok(Some(event)) => event,
-            Ok(None) => continue,
+            Ok(Some(event)) => {
+                quiet = false;
+                event
+            }
+            Ok(None) => {
+                quiet = true;
+                continue;
+            }
             Err(RuntimeError::HarnessExited { stderr }) => {
                 let detail = match stderr.is_empty() {
                     true => "the harness exited".to_owned(),
@@ -2114,6 +2126,7 @@ fn run(
                             &json!({ "turn": n }),
                         )?;
                         phase = Phase::Running(n);
+                        last_activity = Instant::now();
                     }
                     // Refused with nothing written: the prompt never
                     // reached the harness, so its messages are pending
