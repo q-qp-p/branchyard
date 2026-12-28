@@ -29,3 +29,6 @@ sdk/python/build/
 sdk/python/*.egg-info/
 # Verified release image input downloaded by tools/fetch_agy.py.
 /agy
+
+# What a fuzz target found (docs/ci-gates.md, "Fuzzing")
+fuzz/artifacts/

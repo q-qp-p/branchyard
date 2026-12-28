@@ -1,0 +1,17 @@
+# The sources of crates/branchyard-wire with the one dependency they use:
+# without the workspace-hack crate, which would have every third-party crate of
+# the workspace built with the fuzzer's instrumentation.
+[package]
+name = "branchyard-wire"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../crates/branchyard-wire/src/lib.rs"
+
+[dependencies]
+httparse = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

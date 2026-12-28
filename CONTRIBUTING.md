@@ -144,6 +144,8 @@ How to:
 
 To add a malformed case (a vector that must be refused, or a valid one that must be read), put it in `crates/branchyard-wire/src/corpus.rs`. The wire crate's tests, the gateway's request reader, the backend and SDK response readers and the sync mock server all run the whole corpus, so one vector tests every consumer.
 
+A rule that must hold for every input, not one vector, is a property in `crates/branchyard-wire/tests/properties/mod.rs`: a function from bytes to `Ok` or the reason, checked against a reader written from the RFC with none of the crate's code. `tests/every_input.rs` runs each on seeded bytes and a fuzz target in `fuzz/` runs the same function on the bytes a fuzzer picks ([fuzzing](docs/ci-gates.md#fuzzing)). Before you rely on a new one, break the guard it is for and watch it fail.
+
 `tools/wire_ratchet.json` lists what is still hand-written outside the crate, per file (header drop lists and serialisers, and two head readers: the WebSocket handshake in `branchyard-bridge` and the egress proxy in `branchyard-runtime`). A count may only fall. If you remove a site, lower its number (the check fails until you do); never raise one or add a file. Migrate a site to the wire crate instead.
 ## Adding a provider
 

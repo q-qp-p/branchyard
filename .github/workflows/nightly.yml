@@ -11,6 +11,7 @@ name: Nightly
 #   rules    each rule of tools/rules.toml undone in a copy, its tests
 #            required to notice
 #   macos    the engine's tests on macOS, which nothing else tests
+#   fuzz     the byte parsers under coverage-guided fuzzing
 #
 # A failing night is a flake or a regression; either way it is worth a look
 # before the next push, because nothing else runs these things.
@@ -141,3 +142,35 @@ jobs:
         with:
           name: junit-macos
           path: target/nextest/ci/junit.xml
+
+  fuzz:
+    # Coverage-guided fuzzing of the byte-level parsers (fuzz/, a workspace of
+    # its own), two minutes a target from its committed inputs. The same
+    # properties run on stable, on seeded inputs, in every pull request; this
+    # looks where those did not. docs/ci-gates.md, "Fuzzing", says how to
+    # replay a failure: its input is the uploaded artifact, and the log prints
+    # it. The nightly compiler is pinned here because libFuzzer's
+    # instrumentation needs one; the repository builds on stable.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-27
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install nightly-2026-12-27 --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: cargo fuzz build
+      - name: Two minutes a target
+        run: |
+          failed=0
+          for target in $(cargo fuzz list); do
+            echo "::group::$target"
+            cargo fuzz run "$target" -- -max_total_time=120 -max_len=4096 -timeout=20 -print_final_stats=1 || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts

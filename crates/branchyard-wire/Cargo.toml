@@ -14,3 +14,7 @@ workspace = true
 branchyard-workspace-hack = { path = "../branchyard-workspace-hack" }
 # Head parsing. Already in Cargo.lock.
 httparse = { workspace = true }
+
+[dev-dependencies]
+# The seeded generator behind `tests/every_input.rs`.
+branchyard-support = { path = "../branchyard-support" }

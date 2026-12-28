@@ -1,0 +1,97 @@
+# Coverage-guided fuzz targets (cargo-fuzz), a workspace of their own because
+# libFuzzer's instrumentation needs a nightly compiler. Each asserts a property
+# that the ordinary tests also check; docs/ci-gates.md, "Fuzzing", says how to
+# run one.
+[package]
+name = "branchyard-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["wire"]
+
+[dependencies]
+branchyard-wire = { path = "wire" }
+libfuzzer-sys = "0.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
+
+[profile.release]
+debug = "line-tables-only"
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "chunk_size"
+path = "fuzz_targets/chunk_size.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked"
+path = "fuzz_targets/chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunks_written"
+path = "fuzz_targets/chunks_written.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "head"
+path = "fuzz_targets/head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framing"
+path = "fuzz_targets/framing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "head_written"
+path = "fuzz_targets/head_written.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url"
+path = "fuzz_targets/url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "userinfo"
+path = "fuzz_targets/userinfo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worktrees"
+path = "fuzz_targets/worktrees.rs"
+test = false
+doc = false
+bench = false
