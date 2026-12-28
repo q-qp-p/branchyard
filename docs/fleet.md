@@ -144,7 +144,7 @@ When a turn of a branch ends, when it merges or is integrated into its parent, a
 | Outcome | When | Credit |
 |---|---|---|
 | `merged` | the branch merged | 1 |
-| `judged_best` | a judge proposed it (kept until it merges or a later turn fails) | 1 |
+| `judged_best` | a judge proposed it, one stopped at a limit included (kept until it merges or a later turn fails) | 1 |
 | `ready` | its turn completed with a candidate | its judge score / 100, or 0.5 unjudged |
 | `failed` | failed, stopped at a limit, or changed nothing | 0 |
 | `interrupted` | interrupted or cancelled | not counted |
@@ -181,7 +181,7 @@ and Git identity. No-files mode does not add remote routing or remote judging.
 For each attempt:
 
 1. **Its configured check runs on its exact candidate**, or its exact base for a result-only deliverable, in a private worktree, as `by compare --check` does (the same code, with the merge's 30-minute timeout).
-2. **A deterministic score**, 0 to 100, from what `by compare` gathers: the check (passed 60; none or not run 40), the diff's size in lines (up to 20, smaller better), cost (up to 10, cheaper better; 5 when unknown) and time (up to 10, faster better; 5 when unknown), each relative to the other eligible attempts. An ineligible attempt scores 0: no candidate or valid explicit deliverable, an unsuccessful last turn, invalid or missing current-turn deliverable output, or a check that failed, timed out or could not run. A valid result-only deliverable is scored from structural completion, cost, and time; it has no meaningful diff-size evidence.
+2. **A deterministic score**, 0 to 100, from what `by compare` gathers: the check (passed 60; none or not run 40), the diff's size in lines (up to 20, smaller better), cost (up to 10, cheaper better; 5 when unknown) and time (up to 10, faster better; 5 when unknown), each relative to the other eligible attempts. A code attempt stopped at a limit (`budget_exceeded`) can still be picked when its check passed on its candidate: it scores the check's 60 and nothing for size, cost or time, since a small diff may be an unfinished one, and a finished attempt that ties with it goes first. An ineligible attempt scores 0: no candidate or valid explicit deliverable, an unsuccessful last turn otherwise, invalid or missing current-turn deliverable output, or a check that failed, timed out or could not run. A valid result-only deliverable is scored from structural completion, cost, and time; it has no meaningful diff-size evidence.
 3. **Optionally a judge harness**: `--harness ID`, else the `judge` of the `[fleet]` entry for the attempts' kind (from the first attempt's `routed` event, or the classifier), unless `--deterministic`. It runs on a **scratch branch** from `HEAD`, with every tool request denied, and is removed afterwards along with its worktree; it is never recorded as an outcome. Its prompt has the task, a default rubric (does the task and breaks nothing, a passing check counts; changes only what is needed; clear; small) plus the entry's or `--rubric`'s, and each attempt's status, check, diff stats, turns, cost, time and diff (the first 16,000 characters). It must answer **one JSON object and nothing else** (one fenced block is allowed):
 
    ```json

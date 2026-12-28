@@ -3054,6 +3054,12 @@ pub struct Budget {
     /// hold ends and the turn keeps the outcome it was held with. `None`
     /// is 10 seconds.
     pub follow_up_grace: Option<Duration>,
+    /// How long before [`Budget::max_duration`] stops the turn its harness
+    /// is told, once and in the running turn, to finish what it has, where
+    /// it takes steered input. `None` is a fifth of the limit, at most 10
+    /// minutes, and nothing for a limit under 5 minutes. Zero, or as long
+    /// as the limit or longer, says nothing.
+    pub wrap_up_notice: Option<Duration>,
 }
 
 impl Budget {
@@ -3096,6 +3102,13 @@ impl Budget {
     /// this long; see [`Budget::follow_up_grace`].
     pub fn follow_up_grace(mut self, grace: Duration) -> Self {
         self.follow_up_grace = Some(grace);
+        self
+    }
+
+    /// Tell the harness this long before the duration limit; see
+    /// [`Budget::wrap_up_notice`].
+    pub fn wrap_up_notice(mut self, notice: Duration) -> Self {
+        self.wrap_up_notice = Some(notice);
         self
     }
 }

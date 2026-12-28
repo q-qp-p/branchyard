@@ -158,6 +158,7 @@ impl Live {
                 stall_action: task.stall_action,
                 hold_cap: None,
                 follow_up_grace: None,
+                wrap_up_notice: None,
             },
             policy,
             check: task.check.clone(),

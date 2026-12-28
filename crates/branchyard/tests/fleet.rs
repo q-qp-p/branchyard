@@ -552,6 +552,55 @@ fn the_deterministic_judge_ranks_checks_then_size_and_records_scores() {
     assert!(of("big").score.is_some());
 }
 
+/// A turn stopped at its time limit can leave the only good candidate: its
+/// check decides, a finished attempt that passes is still preferred, and
+/// the outcome store learns that its harness did the work.
+#[test]
+fn a_judge_picks_an_attempt_stopped_at_its_limit_when_its_check_passes() {
+    let f = Fixture::new();
+    let run = |name: &str, prompt: &str, budget: Budget| {
+        let done = f
+            .task(prompt)
+            .name(name)
+            .check(["sh", "-c", "test ! -e bad.txt"])
+            .budget(budget)
+            .run()
+            .unwrap();
+        done.info().status.clone()
+    };
+    let limit = Budget::default().duration(Duration::from_secs(3));
+    let stopped = BranchStatus::BudgetExceeded {
+        limit: "max_duration".into(),
+    };
+    assert_eq!(
+        run("cut", "WRITE_THEN_HANG WRITE one.txt=1", limit.clone()),
+        stopped
+    );
+    assert_eq!(
+        run("cut-bad", "WRITE_THEN_HANG WRITE bad.txt=1", limit),
+        stopped
+    );
+    let judge = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let options = JudgeOptions {
+            run_checks: true,
+            record: true,
+            ..JudgeOptions::default()
+        };
+        f.yard.judge(&names, &options).unwrap()
+    };
+    let judgement = judge(&["cut-bad", "cut"]);
+    assert_eq!(judgement.pick.as_deref(), Some("cut"), "{judgement:?}");
+    assert!(!judgement.candidates[1].eligible);
+    let outcomes = f.yard.outcomes(None).unwrap();
+    let cut = outcomes.iter().find(|o| o.branch == "cut").unwrap();
+    assert_eq!(cut.outcome, BranchOutcome::JudgedBest);
+
+    let whole = run("whole", "WRITE a.txt=1 WRITE b.txt=2", Budget::default());
+    assert_eq!(whole, BranchStatus::Ready);
+    assert_eq!(judge(&["cut", "whole"]).pick.as_deref(), Some("whole"));
+}
+
 #[test]
 fn a_judge_harness_answers_a_verdict_on_a_read_only_scratch_branch() {
     let f = Fixture::new();

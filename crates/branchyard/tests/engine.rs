@@ -763,6 +763,38 @@ fn a_duration_budget_interrupts_a_hanging_turn() {
         })));
 }
 
+/// The harness hears of its duration limit while it can still act on it:
+/// the fake agent ends its turn on the notice, so the branch does not end
+/// at the limit.
+#[test]
+fn a_turn_near_its_duration_limit_is_told_to_wrap_up_once() {
+    let f = Fixture::new();
+    let limit = Duration::from_secs(60);
+    let branch = f
+        .task("AWAIT_STEER")
+        .name("wraps-up")
+        .budget(
+            Budget::default()
+                .duration(limit)
+                .wrap_up_notice(limit - Duration::from_secs(1)),
+        )
+        .run()
+        .unwrap();
+    assert_eq!(branch.info().status, BranchStatus::NoChanges);
+    let steered: Vec<(String, String)> = branch
+        .events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.activity {
+            Activity::Steered { by, text, .. } => Some((by, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steered.len(), 1, "{steered:?}");
+    assert_eq!(steered[0].0, "branchyard");
+    assert!(steered[0].1.contains("time limit"), "{steered:?}");
+}
+
 #[test]
 fn a_stall_interrupts_a_hanging_turn_when_asked_to() {
     let f = Fixture::new();

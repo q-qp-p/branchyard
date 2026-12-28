@@ -13,6 +13,10 @@
 - Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.
 - List worktrees when one of them, made outside Branchyard, is at a path that is not UTF-8. Listing the branches' workspaces, and merging into a branch, used to fail.
 - Read RFC 3339 times as documented: an offset without its colon (`+0530`), a decimal comma and the last instant before 1970 are errors. `4.35m` and other fractional durations are no longer a millisecond short.
+- Tell the agent when its `--max-minutes` limit is near, so it can finish what it has instead of being cut off mid-edit. The notice comes a fifth of the limit before the end, at most 10 minutes, for limits of 5 minutes or more, on harnesses that take input during a turn.
+- `by judge` can pick an attempt that was stopped at a limit when its check passed on its candidate. It used to score 0 whatever its check said. It ranks on the check alone, so an unfinished patch gains nothing by being small. The router now credits its harness for the pick instead of recording a failure.
+
+Hermetic: the fake ACP agent on local worktrees. Not done: a run with a real harness, so whether models use the notice well is not measured.
 
 ## 0.10.0 - 2026-12-18
 

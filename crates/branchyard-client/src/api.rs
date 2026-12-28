@@ -85,6 +85,7 @@ impl BudgetSpec {
             // Not on the wire: a remote turn's hold has the default cap.
             hold_cap: None,
             follow_up_grace: None,
+            wrap_up_notice: None,
         })
     }
 }

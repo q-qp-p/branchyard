@@ -69,6 +69,7 @@ pub fn spawn(env: &Env, target: &Target, prompt: &str, args: &SpawnArgs) -> Outc
             stall_action: task.stall_action,
             hold_cap: None,
             follow_up_grace: None,
+            wrap_up_notice: None,
         },
         check: task.check.clone(),
         max_depth: args.max_depth,

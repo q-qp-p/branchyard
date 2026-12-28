@@ -81,6 +81,13 @@ const HOLD_CAP: Duration = Duration::from_secs(30 * 60);
 /// starts one within about 2 seconds of the result, or never (a task the
 /// model stopped, a notification it already read).
 const FOLLOW_UP_GRACE: Duration = Duration::from_secs(10);
+/// The longest default [`Budget::wrap_up_notice`].
+const WRAP_UP_MAX: Duration = Duration::from_secs(10 * 60);
+/// A duration limit shorter than this has no default notice: there is
+/// nothing to wrap up in what a fifth of it leaves.
+const WRAP_UP_MIN_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// Who the engine's own steered input is from.
+const ENGINE_SENDER: &str = "branchyard";
 /// Events drained without waiting once the turn has ended.
 const DRAIN_MAX: usize = 10_000;
 /// The variables that name a temporary directory: POSIX's, and the two
@@ -683,6 +690,31 @@ fn mark_sandbox(
 /// `Record::cost_baseline`.
 fn spent(reported: f64, baseline: Option<f64>) -> f64 {
     (reported - baseline.unwrap_or(0.0)).max(0.0)
+}
+
+/// How long before the turn's duration limit its harness is told; see
+/// [`crate::Budget::wrap_up_notice`].
+fn wrap_up_notice(budget: &crate::Budget) -> Option<Duration> {
+    let limit = budget.max_duration?;
+    let notice = match budget.wrap_up_notice {
+        Some(notice) => notice,
+        None if limit < WRAP_UP_MIN_LIMIT => return None,
+        None => (limit / 5).min(WRAP_UP_MAX),
+    };
+    (!notice.is_zero() && notice < limit).then_some(notice)
+}
+
+/// What the harness is told when its duration limit is near. It keeps the
+/// answer's form: a judge's turn, or one with a result contract, is read
+/// strictly.
+fn wrap_up_text(left: Duration) -> String {
+    format!(
+        "Branchyard: this turn is stopped at its time limit in about {}. Start nothing new. \
+         Bring what you have to a state that works, passing its check if it has one, and take \
+         out what is half done. Then end the turn with the answer you were asked for, in the \
+         form you were asked for; where that form allows, say what is not done.",
+        branchyard_support::time::human_duration(left)
+    )
 }
 
 fn drive(
@@ -1663,6 +1695,9 @@ fn run(
     let mut held_answers = 0;
     let mut cut_hold = false;
     let follow_up_grace = bounds.budget.follow_up_grace.unwrap_or(FOLLOW_UP_GRACE);
+    // When to say the duration limit is near, and how long is left then.
+    let mut wrap_up =
+        wrap_up_notice(&bounds.budget).and_then(|left| Some((deadline?.checked_sub(left)?, left)));
     // What the branch has spent, while the turn runs: see `LiveCost`.
     // Written to its record as it changes, so a parent inspecting it, or
     // the branch inspecting itself, sees a figure and not "unknown".
@@ -1748,6 +1783,26 @@ fn run(
                 };
             }
             _ => {}
+        }
+        // Said once, through the store like any steered input, so it is
+        // recorded, retried and settled the same way. A held turn has
+        // answered already and has nothing to wrap up.
+        if let (Some((at, left)), Phase::Running(_)) = (wrap_up, &phase) {
+            if now >= at {
+                wrap_up = None;
+                if steering.offered && !session.held() && !late {
+                    if let Err(error) = store.backend().request_steer(
+                        &record.info.name,
+                        ENGINE_SENDER,
+                        &wrap_up_text(left),
+                        None,
+                    ) {
+                        recorder.record(Activity::Warning(format!(
+                            "could not tell the harness its time limit is near: {error}"
+                        )))?;
+                    }
+                }
+            }
         }
         steering.poll(recorder, &mut session, &store, fence, &phase)?;
         let holding = session.holding();
@@ -3058,6 +3113,24 @@ impl End {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wrap_up_notice_is_a_fifth_of_the_limit_within_bounds() {
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        let of = |limit| wrap_up_notice(&crate::Budget::default().duration(limit));
+        assert_eq!(wrap_up_notice(&crate::Budget::default()), None);
+        assert_eq!(of(minutes(4)), None, "too short to wrap up in");
+        assert_eq!(of(minutes(5)), Some(minutes(1)));
+        assert_eq!(of(minutes(45)), Some(minutes(9)));
+        assert_eq!(of(minutes(600)), Some(minutes(10)), "capped");
+        let asked = |notice| {
+            let budget = crate::Budget::default().duration(minutes(2));
+            wrap_up_notice(&budget.wrap_up_notice(notice))
+        };
+        assert_eq!(asked(minutes(1)), Some(minutes(1)));
+        assert_eq!(asked(Duration::ZERO), None, "off");
+        assert_eq!(asked(minutes(2)), None, "as long as the limit");
+    }
 
     /// A report stops a turn when it takes the branch to its limit or past
     /// it; one that spent nothing new does not stop a branch whose whole
