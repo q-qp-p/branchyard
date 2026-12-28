@@ -33,22 +33,29 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 jobs:
   ignored:
-    # 29 tests carry `#[ignore]`. Counted by their reason:
-    #   15  the child process of a crash or recovery test: the parent runs it
-    #       with `--ignored --exact` and a variable naming its work; run bare
-    #       it returns at once, which is what this job checks (that it still
-    #       compiles and still does nothing without its parent)
-    #    7  need Linux with KVM and the `msb` 0.7.3 runtime
-    #       (crates/branchyard-microsandbox/tests/microsandbox.rs, behind the
-    #       `microsandbox` feature, so not built here). Skipped: a hosted
-    #       runner has no msb runtime to install from this repository, and
-    #       the unit tests of the provider run in `check.yml`
-    #    4  need an Agent Substrate cluster (crates/branchyard-substrate/
-    #       tests/cluster.rs; docs/testing-live.md). Skipped below by name
-    #    3  need node, python3 and a built Anvil (ANVIL_BIN)
-    #       (crates/branchyard-cli/tests/anvil_e2e.rs). Anvil is not on a
-    #       stock runner; each says why it skipped and passes. Run, so that
-    #       they keep compiling and keep skipping rather than failing
+    # A test that carries `#[ignore]` is one of these:
+    #    - the child process of a crash or recovery test: the parent runs it
+    #      with `--ignored --exact` and a variable naming its work; run bare
+    #      it returns at once, which is what this job checks (that it still
+    #      compiles and still does nothing without its parent)
+    #    - needs Linux with KVM and the `msb` 0.7.3 runtime
+    #      (crates/branchyard-microsandbox/tests/microsandbox.rs, behind the
+    #      `microsandbox` feature, so not built here). Skipped: a hosted
+    #      runner has no msb runtime to install from this repository, and
+    #      the unit tests of the provider run in `check.yml`
+    #    - needs an Agent Substrate cluster (crates/branchyard-substrate/
+    #      tests/cluster.rs; docs/testing-live.md). Skipped below by name
+    #    - needs node, python3 and a built Anvil (ANVIL_BIN)
+    #      (crates/branchyard-cli/tests/anvil_e2e.rs). Anvil is not on a
+    #      stock runner; each says why it skipped and passes. Run, so that
+    #      they keep compiling and keep skipping rather than failing
+    #    - `local_aiplex`: needs the AIPlex that tools/qualify_sandboxplex.py
+    #      starts, which also runs it. Skipped below by name
+    #    - `explore_lease_model_ui`: serves a page for a person to look at,
+    #      and never ends. Skipped below by name
+    #    - `real_multisheet_xlsx_helper_...`: needs openpyxl, which a stock
+    #      runner's Python has not. Skipped below by name
+    # `--no-fail-fast`: one failure must not hide the crates after it.
     # `--tests` leaves out the doctests: a code block marked `ignore` in a doc
     # comment is an example, not a test, and `--ignored` would try to compile
     # it (the one in crates/branchyard/src/store_codec.rs does not).
@@ -62,7 +69,7 @@ jobs:
           shared-key: workspace-tests
           save-if: 'false'
       - run: cargo fetch --locked
-      - run: cargo test --workspace --locked --offline --tests -- --ignored --skip cluster_ --skip create_bridge_template
+      - run: cargo test --workspace --locked --offline --no-fail-fast --tests -- --ignored --skip cluster_ --skip create_bridge_template --skip local_aiplex --skip explore_lease_model_ui --skip real_multisheet_xlsx_helper
   repeat:
     # The suites the flakes of October 2026 came from (ports freed and reused,
     # settles used as waits, tight budgets), run five times with 16 test
