@@ -670,6 +670,23 @@ class Workflow(unittest.TestCase):
         self.assertIn('--target-dir "$RUNNER_TEMP/rules-target"', text)
         self.assertRegex(text, r"python3 tools/install_ci_tool.py cargo-nextest\n")
 
+    def test_the_nightly_macos_job_tests_the_engine_as_check_yml_does(self):
+        text = "\n".join(jobs_of(NIGHTLY)["macos"])
+        # The runner the release builds the macOS binaries on.
+        runner = re.search(r"runs-on: (macos-\S+)", text)
+        assert runner is not None, text
+        self.assertIn(f'aarch64-apple-darwin = "{runner.group(1)}"', (ROOT / "dist-workspace.toml").read_text())
+        self.assertIn("python3 tools/install_ci_tool.py cargo-nextest-macos", text)
+        command = next(line for line in text.splitlines() if "- run: cargo nextest run" in line)
+        self.assertEqual(
+            re.findall(r"-p (\S+)", command),
+            ["branchyard", "branchyard-support", "branchyard-workspace", "branchyard-runtime"],
+        )
+        for flag in ("--locked", "--offline", "--profile ci"):
+            self.assertIn(flag, command)
+        # Nothing is left out to make it green.
+        self.assertNotRegex(text, r" -E |--skip|continue-on-error|--retries")
+
 
 def job_text(name):
     """The text of one job in check.yml."""

@@ -10,6 +10,7 @@ name: Nightly
 #            here, with its pass number, and not on someone's pull request
 #   rules    each rule of tools/rules.toml undone in a copy, its tests
 #            required to notice
+#   macos    the engine's tests on macOS, which nothing else tests
 #
 # A failing night is a flake or a regression; either way it is worth a look
 # before the next push, because nothing else runs these things.
@@ -118,3 +119,25 @@ jobs:
           mkdir -p target
           mv target "$RUNNER_TEMP/rules-target"
           python3 tools/check_rules.py --shard "${{ matrix.shard }}/2" --target-dir "$RUNNER_TEMP/rules-target"
+  macos:
+    # The engine and the crates it stands on, on the runner release.yml builds
+    # the macOS binaries on. Other systems than Linux take their own code
+    # paths there: process start times and groups from `ps`, no parent-death
+    # signal, no Landlock or network namespace, `clonefile`. No cache: the
+    # Linux one does not fit, and one of its own would evict those the pull
+    # requests need (docs/ci-gates.md, "The cache").
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/install_ci_tool.py cargo-nextest-macos
+      - run: cargo fetch --locked
+      - run: cargo nextest run -p branchyard -p branchyard-support -p branchyard-workspace -p branchyard-runtime --locked --offline --profile ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-macos
+          path: target/nextest/ci/junit.xml

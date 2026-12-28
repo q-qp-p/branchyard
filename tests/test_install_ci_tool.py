@@ -34,6 +34,13 @@ class InstallCiTool(unittest.TestCase):
             self.assertEqual(member, "aiplex")
         self.assertNotEqual(install_ci_tool.TOOLS["aiplex-compute"][1], install_ci_tool.TOOLS["aiplex-extended"][1])
 
+    def test_both_nextest_pins_are_one_release(self):
+        versions = {
+            name: re.findall(r"\d+\.\d+\.\d+", install_ci_tool.TOOLS[name][0])
+            for name in ("cargo-nextest", "cargo-nextest-macos")
+        }
+        self.assertEqual(set(versions["cargo-nextest"]), set(versions["cargo-nextest-macos"]))
+
     def test_every_pin_is_a_well_formed_digest_and_url(self):
         for name, (url, digest, member) in install_ci_tool.TOOLS.items():
             self.assertRegex(digest, r"^[0-9a-f]{64}$", name)
