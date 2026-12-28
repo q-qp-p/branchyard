@@ -77,7 +77,7 @@ find = '''    if cut_off {
 replace = '''    if cut_off && false {
 '''
 package = "branchyard"
-tests = ["durable::a_crash_before_the_prompt_was_submitted_says_the_turn_never_ran"]
+tests = ["fault_sweep::a_turn_survives_a_crash_after_every_commit"]
 
 [[rule]]
 id = "recovery-says-the-deadline-passed"
@@ -413,3 +413,137 @@ find = '''        Some(_) if record.stopped => CutOff::Stopped,'''
 replace = '''        Some(_) if record.stopped && false => CutOff::Stopped,'''
 package = "branchyard"
 tests = ["durable::a_cut_off_turn_says_whether_it_may_be_gone_on_with"]
+
+# ---- A record read before it is written, and faults the sweeps reach ----
+
+[[rule]]
+id = "a-lease-is-taken-from-the-record-as-read"
+what = "A lease is refused to an engine whose copy of the record is out of date, so what another did in between is never undone."
+contract = ["O1"]
+file = "crates/branchyard/src/sqlite.rs"
+find = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {'''
+replace = '''if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? && false {'''
+package = "branchyard"
+tests = ["conformance::sqlite::taken_as_read", "fault_sweep::what_another_engine_does_after_a_read_is_never_undone"]
+
+[[rule]]
+id = "a-decision-is-logged-with-its-lease"
+what = "A decision about a plan is in the log in the same transaction as the lease and the record that carry it out."
+contract = ["P1"]
+file = "crates/branchyard/src/run.rs"
+find = '''store.acquire_saying(&seen, &record, &decided)'''
+replace = '''store.acquire_saying(&seen, &record, &decided[..0])'''
+package = "branchyard"
+tests = ["fault_sweep::a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit"]
+
+[[rule]]
+id = "a-plan-is-decided-as-it-was-read"
+what = "A decision is refused once the plan it was made about has been written again."
+contract = []
+file = "crates/branchyard/src/plan.rs"
+find = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round == self.round)'''
+replace = '''is_awaiting(record) && record.plan.as_ref().is_some_and(|p| p.round >= self.round)'''
+package = "branchyard"
+tests = ["fault_sweep::a_plan_is_decided_once"]
+
+[[rule]]
+id = "a-planning-branch-is-born-planning"
+what = "A branch that plans first says so in its log in the transaction that creates it."
+contract = ["P1"]
+file = "crates/branchyard/src/run.rs"
+find = '''store.create(&record, planning.as_slice())?'''
+replace = '''store.create(&record, &planning.as_slice()[..0])?'''
+package = "branchyard"
+tests = ["fault_sweep::a_planning_turn_survives_a_crash_at_every_commit"]
+
+[[rule]]
+id = "a-failed-recovery-is-made-again"
+what = "A recovery the store fails in is made again, once, from the journal."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''    lease.leave_to_recovery();
+'''
+replace = ''''''
+package = "branchyard"
+tests = ["fault_sweep::a_turn_survives_a_crash_and_then_a_failed_write_in_its_recovery"]
+
+[[rule]]
+id = "a-turn-that-never-ran-can-be-retried"
+what = "A turn that failed before its harness had the prompt keeps it for `by send --retry`."
+contract = ["T2"]
+file = "crates/branchyard/src/engine.rs"
+find = '''&& record.retry.is_none()'''
+replace = '''&& false'''
+package = "branchyard"
+tests = ["fault_sweep::sandbox::a_sandboxed_turn_survives_a_provider_call_that_fails"]
+
+[[rule]]
+id = "recovery-brings-back-a-lost-sandboxs-work"
+what = "Recovery brings the work of a turn cut off in a sandbox back before the sandbox is destroyed."
+contract = ["T1"]
+file = "crates/branchyard/src/recover.rs"
+find = '''.and_then(|s| placement::recover(yard, &record, &s.intent, parked.as_ref()))'''
+replace = '''.and_then(|_| None::<String>)'''
+package = "branchyard"
+tests = [
+    "substrate::recovery_brings_back_the_work_of_an_engine_that_died_and_deletes_its_actor",
+    "recipe::recovery_brings_back_the_work_of_an_engine_that_died_and_destroys_its_machine",
+]
+
+[[rule]]
+id = "git-syncs-what-it-writes"
+what = "A commit or a reference the engine records is on the disk before the record is."
+contract = []
+file = "crates/branchyard-support/src/child.rs"
+find = '''&["-c", "core.fsync=all"]'''
+replace = '''&["-c", "core.fsync=none"]'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_merge_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-manifests-trees-are-synced"
+what = "So is a tree `git mktree` writes, which reads no `core.fsync`."
+contract = []
+file = "crates/branchyard-workspace/src/power.rs"
+find = '''    sync_objects(dir, [tree.as_str()])?;
+'''
+replace = '''    sync_objects(dir, [])?;
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "a-new-worktree-is-synced"
+what = "What makes a directory a worktree is on the disk before its creation is recorded."
+contract = []
+file = "crates/branchyard-workspace/src/power.rs"
+find = '''File::open(&file)
+            .and_then(|f| f.sync_all())'''
+replace = '''File::open(&file)
+            .map(|_| ())'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "files-a-power-cut-emptied-come-back"
+what = "After a restart, recovery writes again the checked-out files that never reached the disk before it takes the worktree for the work."
+contract = []
+file = "crates/branchyard/src/recover.rs"
+find = '''    if restarted {
+'''
+replace = '''    if restarted && false {
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]
+
+[[rule]]
+id = "an-uncommitted-end-is-not-trusted-after-a-restart"
+what = "A turn that ended, but whose work was not committed when the machine stopped, is lost and not ready."
+contract = ["T2"]
+file = "crates/branchyard/src/recover.rs"
+find = '''let kept = !restarted
+'''
+replace = '''let kept = (!restarted || true)
+'''
+package = "branchyard"
+tests = ["fault_sweep::power::a_turn_survives_a_power_cut_after_every_commit"]

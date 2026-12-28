@@ -928,7 +928,7 @@ impl Model for LeaseEffectsModel {
                                 Some(FenceSnap::from_fence(&fence));
                             next.reclaimed_owner0_res = false;
                         }
-                        Ok(Acquired::Held(_)) => {}
+                        Ok(Acquired::Held(_) | Acquired::Changed) => {}
                         Err(Error::BranchExists(_)) => {
                             next.reclaimed_double_create_refused = true;
                         }

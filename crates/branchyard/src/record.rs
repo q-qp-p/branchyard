@@ -109,19 +109,35 @@ impl Recorder {
     /// Write the turn's final record and its status event and release the
     /// lease, atomically; then call the observer.
     pub fn finish(&mut self, lease: Lease, record: &Record) -> Result<(), Error> {
-        lease.finish(&Ending::settled(record))?;
-        let activity = Activity::Status(record.info.status.clone());
-        if let Some(live) = &mut self.live {
-            live.observe(&activity);
-        }
-        if let Some(observer) = &self.observer {
-            observe(
-                observer,
-                &BranchEvent {
-                    branch: self.branch.clone(),
-                    activity,
-                },
-            );
+        self.end(lease, &Ending::settled(record))
+    }
+
+    /// [`Recorder::finish`], with `activity`, which says why, in the same
+    /// transaction.
+    pub fn finish_saying(
+        &mut self,
+        lease: Lease,
+        record: &Record,
+        activity: Activity,
+    ) -> Result<(), Error> {
+        self.end(lease, &Ending::settled(record).after(activity))
+    }
+
+    fn end(&mut self, lease: Lease, ending: &Ending<'_>) -> Result<(), Error> {
+        lease.finish(ending)?;
+        for event in ending.events() {
+            if let Some(live) = &mut self.live {
+                live.observe(&event.activity);
+            }
+            if let Some(observer) = &self.observer {
+                observe(
+                    observer,
+                    &BranchEvent {
+                        branch: self.branch.clone(),
+                        activity: event.activity.clone(),
+                    },
+                );
+            }
         }
         Ok(())
     }

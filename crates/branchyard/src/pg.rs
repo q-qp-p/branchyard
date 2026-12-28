@@ -704,7 +704,11 @@ fn transaction<T>(
             .map_err(db("begin"))?;
     }
     let value = f(&mut tx)?;
+    #[cfg(test)]
+    let nth = crate::fault::before_commit(full)?;
     tx.commit().map_err(db("commit"))?;
+    #[cfg(test)]
+    crate::fault::after_commit(nth)?;
     Ok(value)
 }
 
@@ -1679,9 +1683,16 @@ impl Backend for Postgres {
         })
     }
 
-    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
+    fn acquire_from(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+        owner: &Owner,
+        ttl: Duration,
+    ) -> Result<Acquired, Error> {
         let name = &record.info.name;
-        self.tx(true, |tx| {
+        let take = |tx: &mut Transaction<'_>| -> R<Acquired> {
             let incarnation = self
                 .incarnation(tx, name)?
                 .ok_or_else(|| Error::UnknownBranch(name.clone()))?;
@@ -1700,11 +1711,28 @@ impl Backend for Postgres {
             if reserver.is_some_and(|reserver| reserver != owner.id) {
                 return Err(Error::BranchExists(name.clone()).into());
             }
+            if let (Some(seen), false) = (seen, self.held(tx, name)?) {
+                if !seen.is_stored_as(self.stored_record(tx, name)?.as_ref())? {
+                    return Ok(Acquired::Changed);
+                }
+            }
             match self.grant(tx, record, incarnation, owner, ttl)? {
                 Ok(fence) => Ok(Acquired::Granted(fence)),
                 Err(row) => Ok(Acquired::Held(row)),
             }
-        })
+        };
+        match events {
+            [] => self.tx(true, take),
+            events => self.appending(true, |tx, feed| {
+                let taken = take(tx)?;
+                if matches!(taken, Acquired::Granted(_)) {
+                    for event in events {
+                        self.insert_event(tx, feed, name, event)?;
+                    }
+                }
+                Ok(taken)
+            }),
+        }
     }
 
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error> {

@@ -654,7 +654,7 @@ mod tests {
             .unwrap()
         {
             Acquired::Granted(fence) => fence,
-            Acquired::Held(row) => panic!("held by {row:?}"),
+            other => panic!("not granted: {other:?}"),
         };
         let sent = store
             .backend()

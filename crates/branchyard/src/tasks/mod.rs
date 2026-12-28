@@ -665,13 +665,7 @@ fn mktree(dir: &Path, entries: &[String]) -> Result<String, Error> {
         input.extend_from_slice(entry.as_bytes());
         input.push(0);
     }
-    Ok(Git::new(dir)
-        .args(["mktree", "-z"])
-        .stdin(input)
-        .run()
-        .map_err(crate::git::error)?
-        .trim()
-        .to_owned())
+    branchyard_workspace::mktree(dir, input).map_err(crate::git::error)
 }
 
 /// The entries of the tree `rev` (`commit` or `commit:path`), as `ls-tree

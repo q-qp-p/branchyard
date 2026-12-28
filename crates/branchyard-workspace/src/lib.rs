@@ -37,6 +37,7 @@ pub mod git;
 pub mod include;
 mod integrate;
 pub mod materialize;
+mod power;
 mod repo;
 mod worktree_list;
 
@@ -47,4 +48,5 @@ pub use integrate::{
     CheckResult, Integrated, IntegratedMany, IntegrationError, MergedCandidate, MergedWorktree,
     Verified,
 };
+pub use power::{mktree, sync_new_objects};
 pub use repo::{Candidate, Commit, DiffStat, Rebased, Repository, Workspace};

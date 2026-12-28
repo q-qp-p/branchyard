@@ -161,7 +161,8 @@ impl Repository {
             .args(["worktree", "add", "--quiet", "-b", &name.branch()])
             .arg(&dir)
             .arg(base.as_str())
-            .run();
+            .run()
+            .and_then(|_| crate::power::sync_new(&dir));
         if let Err(e) = added {
             // `git worktree add -b` that fails late leaves the branch.
             best_effort(
@@ -236,7 +237,8 @@ impl Repository {
             .no_hooks()
             .args(["switch", "--quiet", "--no-track", "-c", &name.branch()])
             .arg(base.as_str())
-            .run();
+            .run()
+            .and_then(|_| crate::power::sync_new(&dir));
         if let Err(e) = switched {
             undo(&dir);
             best_effort(

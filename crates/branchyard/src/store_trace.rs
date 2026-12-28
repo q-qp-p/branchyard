@@ -112,8 +112,17 @@ impl Backend for Traced {
         self.query("delete", || self.inner.delete(name))
     }
 
-    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
-        self.query("acquire", || self.inner.acquire(record, owner, ttl))
+    fn acquire_from(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+        owner: &Owner,
+        ttl: Duration,
+    ) -> Result<Acquired, Error> {
+        self.query("acquire", || {
+            self.inner.acquire_from(seen, record, events, owner, ttl)
+        })
     }
 
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error> {

@@ -8,6 +8,11 @@
 - A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
 - One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
 - `by run --remote URL --auto-resume N` (`auto_resume` on a task request) has another worker go on with the task when the one running it dies, at most N times. Without it the task ends `interrupted`, as before.
+- A crash while a plan is approved, rejected or sent back no longer loses the decision or leaves it half made. The decision, its log entry and the turn it starts are written together, and of two decisions on one plan the second is refused.
+- An engine that read a branch just before another merged it or ran a turn on it no longer writes its old copy back over that.
+- After a power cut a branch's commits, its worktree and the branch it was merged to are all there. git left them to the operating system, so a merge could leave `main` empty. Files of a worktree that had not reached the disk are written again.
+- `by send --retry` works on a turn that failed before its harness had the prompt, such as one whose container could not be made.
+- A recovery that a full disk interrupts is made again the next time, instead of ending the branch `failed`.
 - `by run` starts 52 `git` processes however many branches there are. It started one more for each branch: 61 with ten.
 - Refuse a request whose body length another recipient could read differently: a `Content-Length` or `Transfer-Encoding` padded with a no-break space or another Unicode blank, `chunked` with a parameter, and `Transfer-Encoding` in HTTP/1.0.
 - Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.

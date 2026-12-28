@@ -32,6 +32,36 @@ pub(crate) fn host() -> &'static str {
     })
 }
 
+/// Whether `then`, a [`host`] recorded earlier, is this machine before it
+/// was last started.
+pub(crate) fn restarted_since(then: &str) -> bool {
+    let name = |host: &str| host.split_once('/').map(|(name, _)| name.to_owned());
+    then != host() && name(then) == name(host())
+}
+
+/// When this machine started, in milliseconds since 1970; `None` where that
+/// is not known.
+pub(crate) fn booted_ms() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    let since = {
+        let up = branchyard_support::best_effort(
+            "read when this machine started",
+            std::fs::read_to_string("/proc/uptime"),
+        )?;
+        let up: f64 = up.split_whitespace().next()?.parse().ok()?;
+        let up = std::time::Duration::try_from_secs_f64(up).ok()?;
+        branchyard_support::time::now_ms().checked_sub(u64::try_from(up.as_millis()).ok()?)
+    };
+    // `{ sec = 1700000000, usec = 5 } Tue Nov 14 22:13:20 2023`
+    #[cfg(not(target_os = "linux"))]
+    let since = {
+        let text = output("sysctl", &["-n", "kern.boottime"])?;
+        let sec = text.split_once("sec = ")?.1.split(',').next()?;
+        sec.trim().parse::<u64>().ok()?.checked_mul(1000)
+    };
+    since
+}
+
 /// This process's start time.
 pub(crate) fn own_start() -> &'static str {
     static START: OnceLock<String> = OnceLock::new();

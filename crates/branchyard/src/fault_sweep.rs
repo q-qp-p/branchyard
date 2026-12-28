@@ -15,9 +15,14 @@
 //! - merging it leaves the target with exactly the tree a run without a
 //!   fault leaves, integrated once, in a repository `git fsck` accepts.
 //!
-//! The same points are where a second engine is let in: with the first held
-//! at each one, the other recovers, cancels, merges or removes, and the end
-//! must still be one that some order of the two explains.
+//! The same points, and every read of a record, are where a second engine is
+//! let in: with the first held at each one, the other recovers, cancels,
+//! merges, removes or decides on a plan, and the end must still be one that
+//! some order of the two explains.
+//!
+//! A second fault strikes the recovery from the first, at each of its
+//! commits. With `BY_TEST_POSTGRES_URL` set, the sweeps of the store's
+//! commits run on PostgreSQL too (the `postgres` feature).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -28,7 +33,11 @@ use std::time::Duration;
 use branchyard_support::LockExt as _;
 use branchyard_testkit::{wait, Scratch};
 
-use crate::{BranchStatus, Error, Policy, TaskOptions, Yard};
+use crate::{Activity, BranchStatus, Error, PlanActivity, PlanPhase, Policy, TaskOptions, Yard};
+
+#[cfg(target_os = "linux")]
+mod power;
+mod sandbox;
 
 const NAME: &str = "swept";
 
@@ -46,6 +55,15 @@ enum Act {
     /// What a second engine does to it ([`sweep_pairs`]).
     Cancel,
     Remove,
+    /// A first turn that plans, and what is decided about its plan.
+    Plan,
+    Approve,
+    Replan,
+    Reject,
+    /// Opening the repository, which recovers what an engine left.
+    Recover,
+    /// `by send --retry`, on a branch a container's turn was cut off in.
+    Retry,
 }
 
 impl Act {
@@ -56,22 +74,37 @@ impl Act {
             Act::Merge => "merge",
             Act::Cancel => "cancel",
             Act::Remove => "remove",
+            Act::Plan => "plan",
+            Act::Approve => "approve",
+            Act::Replan => "replan",
+            Act::Reject => "reject",
+            Act::Recover => "recover",
+            Act::Retry => "retry",
         }
     }
 
     /// The prompt of the turn the branch must have run in the end.
     fn prompt(self) -> &'static str {
         match self {
-            Act::Run | Act::Merge | Act::Cancel | Act::Remove => "WRITE made.txt=one",
             Act::Send => "WRITE second.txt=two",
+            _ => "WRITE made.txt=one",
         }
     }
 
     /// The file that turn makes, and the tree every trial must end with.
     fn makes(self) -> (&'static str, &'static str) {
         match self {
-            Act::Run | Act::Merge | Act::Cancel | Act::Remove => ("made.txt", "kept.txt made.txt"),
             Act::Send => ("second.txt", "kept.txt made.txt second.txt"),
+            _ => ("made.txt", "kept.txt made.txt"),
+        }
+    }
+
+    /// The turn the branch has run before this act.
+    fn after(self) -> Option<Act> {
+        match self {
+            Act::Run | Act::Plan | Act::Recover => None,
+            Act::Approve | Act::Replan | Act::Reject => Some(Act::Plan),
+            _ => Some(Act::Run),
         }
     }
 }
@@ -85,6 +118,8 @@ enum Fault {
 
 struct Trial {
     scratch: Scratch,
+    /// The PostgreSQL scope its state is in; `None` is its `state.db`.
+    scope: Option<String>,
 }
 
 /// The stand-in `git`: counts the engine's calls and acts at the `n`th.
@@ -133,7 +168,10 @@ fn script(path: &Path, text: &str) {
 impl Trial {
     fn new() -> Trial {
         let scratch = Scratch::new("sweep");
-        let trial = Trial { scratch };
+        let trial = Trial {
+            scratch,
+            scope: None,
+        };
         std::fs::create_dir_all(trial.root()).unwrap();
         std::fs::create_dir_all(trial.path("bin")).unwrap();
         trial.git(&["init", "-q", "-b", "main"]);
@@ -159,6 +197,24 @@ impl Trial {
             ),
         );
         trial
+    }
+
+    /// A repository on which everything before `act` is done.
+    fn ready_for(act: Act, scope: Option<String>) -> Trial {
+        let trial = Trial {
+            scope,
+            ..Trial::new()
+        };
+        if let Some(before) = act.after() {
+            assert!(trial.act(before, None).success(), "the turn before");
+            trial.forget_git();
+        }
+        trial
+    }
+
+    /// Count `git` calls from here on.
+    fn forget_git(&self) {
+        std::fs::remove_file(self.path("git.log")).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -193,6 +249,7 @@ impl Trial {
                 "--exact",
                 "--ignored",
                 "--test-threads=1",
+                "--nocapture",
             ])
             .env("BY_SWEEP_ROOT", self.root())
             .env("BY_SWEEP_ACT", act.name())
@@ -212,6 +269,9 @@ impl Trial {
             // Past every commit: it counts and never fires.
             None => &mut command,
         };
+        if let Some(scope) = &self.scope {
+            command.env("BY_SWEEP_SCOPE", scope);
+        }
         command
     }
 
@@ -234,7 +294,8 @@ impl Trial {
     }
 
     fn yard(&self) -> Result<Yard, String> {
-        Yard::open(self.root()).map_err(|e| format!("the repository does not open: {e}"))
+        open(&self.root(), self.scope.as_deref())
+            .map_err(|e| format!("the repository does not open: {e}"))
     }
 
     fn options(&self) -> TaskOptions {
@@ -322,6 +383,98 @@ impl Trial {
         self.whole(act, &yard, before)
     }
 
+    /// [`Trial::judge`] for a plan and the decisions about it: the plan can
+    /// still be decided, or the turn that was decided on runs, as what was
+    /// decided; a re-plan never gets to write.
+    fn judge_plan(&self, act: Act) -> Result<(), String> {
+        let yard = self.yard()?;
+        let left = yard.recover().map_err(|e| format!("recover: {e}"))?;
+        check(left.is_empty(), || format!("recovered twice: {left:?}"))?;
+        check(self.started_here() == 0, || "recovery ran a turn".into())?;
+        agrees(&yard)?;
+        let agent = self.path("agent");
+        let look = || -> Result<_, String> {
+            let branch = yard.branch(NAME).map_err(|e| format!("inspect: {e}"))?;
+            let plan = yard.plan(NAME).map_err(|e| format!("plan: {e}"))?;
+            Ok((branch.info().status.clone(), plan.phase, plan.round))
+        };
+        if let Err(Error::UnknownBranch(_)) = yard.branch(NAME) {
+            check(act == Act::Plan, || "the branch vanished".into())?;
+            return plan(&yard, &agent).map_err(|e| format!("no way on from nothing: {e}"));
+        }
+        let before = look()?;
+        let way_on = |e: Error| format!("no way on from {before:?}: {e}");
+        match &before {
+            // Cut off, or ended by the failed write: submitted again.
+            (BranchStatus::Interrupted, ..)
+            | (BranchStatus::Failed { .. }, PlanPhase::Approved | PlanPhase::Planning, _) => {
+                let branch = yard.branch(NAME).map_err(way_on)?;
+                let prompt = branch.retry_prompt().map_err(way_on)?;
+                branch.send(&prompt, self.options()).map_err(way_on)?;
+            }
+            // Decided and not carried out: the decision is made again.
+            (BranchStatus::AwaitingPlanApproval, PlanPhase::Awaiting, 1) if act != Act::Plan => {
+                decide(&yard, act, &agent).map_err(way_on)?;
+            }
+            _ => {}
+        }
+        agrees(&yard)?;
+        let (status, phase, round) = look()?;
+        let worktree = self.root().join(".branchyard/worktrees").join(NAME);
+        check(!worktree.join(SNEAKED).exists(), || {
+            "a planning turn wrote a file".into()
+        })?;
+        let ended = match act {
+            Act::Approve => {
+                status == BranchStatus::Ready
+                    && phase == PlanPhase::Approved
+                    && worktree.join("made.txt").exists()
+            }
+            Act::Reject => {
+                matches!(status, BranchStatus::Failed { .. }) && phase == PlanPhase::Rejected
+            }
+            _ => {
+                status == BranchStatus::AwaitingPlanApproval
+                    && phase == PlanPhase::Awaiting
+                    && round == 1 + u32::from(act == Act::Replan)
+            }
+        };
+        check(ended, || {
+            format!("{before:?} became {status:?}, {phase:?}, round {round}")
+        })
+    }
+
+    /// Two engines decided on one plan: at most one of them did, and the
+    /// branch is as that one left it.
+    fn decided_once(&self, first: Act, one: bool, second: Act, two: bool) -> Result<(), String> {
+        // Which plan each decision was about, as the log has it.
+        let branch = self.yard()?.branch(NAME).map_err(|e| e.to_string())?;
+        let log = branch.events().map_err(|e| e.to_string())?;
+        let decided: Vec<u32> =
+            log.iter()
+                .filter_map(|event| match &event.activity {
+                    Activity::Plan(activity) => match **activity {
+                        PlanActivity::Approved { round, .. }
+                        | PlanActivity::Rejected { round, .. } => Some(round),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+        check(decided.windows(2).all(|pair| pair[0] < pair[1]), || {
+            format!("one plan was decided twice: rounds {decided:?}")
+        })?;
+        if one && two {
+            // A re-plan was over when the other read the plan it decided.
+            check(decided == [1, 2], || {
+                format!("both decided on the same plan: rounds {decided:?}")
+            })?;
+            return self.judge_plan(if first == Act::Replan { second } else { first });
+        }
+        check(one || two, || "neither could decide".into())?;
+        self.judge_plan(if one { first } else { second })
+    }
+
     /// What two engines left is a state some order of the two explains.
     fn explained(&self, first: Act, one: bool, second: Act, two: bool) -> Result<(), String> {
         let yard = self.yard()?;
@@ -373,6 +526,27 @@ impl Trial {
         }
     }
 
+    /// The status the branch has once recovered, without its reason.
+    fn status_once_recovered(&self) -> Result<String, String> {
+        let yard = self.yard()?;
+        match yard.branch(NAME) {
+            Ok(branch) => {
+                let status = format!("{:?}", branch.info().status);
+                let word = status.split([' ', '{']).next().unwrap_or_default();
+                Ok(word.to_owned())
+            }
+            Err(Error::UnknownBranch(_)) => Ok("none".into()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn judged(&self, act: Act) -> Result<(), String> {
+        match act {
+            Act::Plan | Act::Approve | Act::Replan | Act::Reject => self.judge_plan(act),
+            _ => self.judge(act),
+        }
+    }
+
     /// The target holds the work, once, and the repository is sound.
     fn whole(&self, act: Act, yard: &Yard, before: Option<BranchStatus>) -> Result<(), String> {
         let tree = self.git(&["ls-tree", "-r", "--name-only", "main"]);
@@ -413,7 +587,60 @@ fn agrees(yard: &Yard) -> Result<(), String> {
     let drift = yard.drift(None).map_err(|e| format!("drift: {e}"))?;
     check(drift.is_empty(), || {
         format!("record and log disagree: {drift:?}")
+    })?;
+    // A plan is told of twice too: by its record and by its events.
+    let (Ok(branch), Ok(plan)) = (yard.branch(NAME), yard.plan(NAME)) else {
+        return Ok(());
+    };
+    let events = branch.events().map_err(|e| format!("events: {e}"))?;
+    let told = crate::plan::from_events(NAME, &events).map(|p| (p.phase, p.round));
+    check(told == Some((plan.phase, plan.round)), || {
+        format!(
+            "the plan is {:?} in round {}; its log says {told:?}",
+            plan.phase, plan.round
+        )
     })
+}
+
+/// The repository, its state in PostgreSQL under `scope` if given.
+fn open(root: &Path, scope: Option<&str>) -> Result<Yard, Error> {
+    match scope {
+        None => Yard::open(root),
+        #[cfg(feature = "postgres")]
+        Some(scope) => {
+            let url = std::env::var("BY_TEST_POSTGRES_URL")
+                .map_err(|e| Error::State(format!("BY_TEST_POSTGRES_URL: {e}")))?;
+            Yard::open_postgres(root, &url, scope)
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(scope) => panic!("{scope} needs the postgres feature"),
+    }
+}
+
+/// What a planning turn is asked to write, and must not.
+const SNEAKED: &str = "sneaked.txt";
+
+fn plan(yard: &Yard, agent: &Path) -> Result<(), Error> {
+    yard.task(format!("PERMISSION WRITE {SNEAKED}=1"))
+        .options(TaskOptions {
+            plan: true,
+            ..options(agent)
+        })
+        .name(NAME)
+        .run()
+        .map(|_| ())
+}
+
+fn decide(yard: &Yard, act: Act, agent: &Path) -> Result<(), Error> {
+    let options = options(agent);
+    let again = format!("PERMISSION WRITE {SNEAKED}=1");
+    match act {
+        Act::Approve => yard.approve_plan(NAME, Some(act.prompt()), "ana", &options),
+        Act::Replan => yard.reject_plan(NAME, Some(&again), true, "ana", &options),
+        Act::Reject => yard.reject_plan(NAME, Some("no"), false, "ana", &options),
+        _ => panic!("{act:?} decides nothing"),
+    }
+    .map(|_| ())
 }
 
 fn options(agent: &Path) -> TaskOptions {
@@ -422,6 +649,7 @@ fn options(agent: &Path) -> TaskOptions {
         command: Some(vec![agent.display().to_string()]),
         policy: Policy::allow_all(),
         unapproved_tools: true,
+        provider: std::env::var_os("BY_SWEEP_CONTAINER").map(|_| sandbox::container()),
         ..TaskOptions::default()
     }
 }
@@ -444,8 +672,19 @@ fn engine_child() {
     ) else {
         return;
     };
-    let yard = Yard::open(root).unwrap();
+    let scope = std::env::var("BY_SWEEP_SCOPE").ok();
+    let yard = open(Path::new(&root), scope.as_deref()).unwrap();
     match act.as_str() {
+        "recover" => {}
+        "retry" => {
+            let branch = yard.branch(NAME).unwrap();
+            let prompt = branch.retry_prompt().unwrap();
+            drop(branch.send(&prompt, options(Path::new(&agent))).unwrap());
+        }
+        "plan" => plan(&yard, Path::new(&agent)).unwrap(),
+        "approve" => decide(&yard, Act::Approve, Path::new(&agent)).unwrap(),
+        "replan" => decide(&yard, Act::Replan, Path::new(&agent)).unwrap(),
+        "reject" => decide(&yard, Act::Reject, Path::new(&agent)).unwrap(),
         "run" => drop(run(&yard, Path::new(&agent)).unwrap()),
         "send" => {
             let branch = yard.branch(NAME).unwrap();
@@ -534,18 +773,77 @@ fn sweep(what: &str, least: usize, trial: impl Fn(usize) -> (bool, Result<(), St
 
 /// [`sweep`] of one fault over one act, the trial ending in the oracle.
 fn sweep_faults(act: Act, least: usize, fault: impl Fn(usize) -> Fault + Sync) {
-    sweep(&format!("{act:?} {:?}", fault(0)), least, |n| {
-        let trial = Trial::new();
-        if act != Act::Run {
-            assert!(trial.act(Act::Run, None).success(), "the turn before");
-            std::fs::remove_file(trial.path("git.log")).unwrap();
-        }
+    sweep_faults_in(None, act, least, fault);
+}
+
+/// [`sweep_faults`] with the state in scopes of PostgreSQL that start with
+/// `scope`, if given.
+fn sweep_faults_in(
+    scope: Option<&str>,
+    act: Act,
+    least: usize,
+    fault: impl Fn(usize) -> Fault + Sync,
+) {
+    let what = format!("{act:?} {:?}", fault(0));
+    sweep(&what, least, |n| {
+        let trial = Trial::ready_for(act, scope.map(|s| format!("{s}-{n}")));
         let status = trial.act(act, Some(fault(n)));
+        if !trial.fired() && !status.success() {
+            // Not the end of the sweep: something else is wrong.
+            return (true, Err(format!("failed with no fault ({status})")));
+        }
         let judged = trial
-            .judge(act)
+            .judged(act)
             .map_err(|why| format!("{why} (child: {status})"));
         (trial.fired(), judged)
     });
+}
+
+/// `act` cut off at `first(n)`, then its recovery cut off at `second(m)`,
+/// for every `n` and `m`.
+fn sweep_twice(
+    act: Act,
+    least: usize,
+    first: impl Fn(usize) -> Fault + Sync,
+    second: impl Fn(usize) -> Fault + Sync,
+) {
+    let what = format!("{act:?} {:?} then {:?}", first(0), second(0));
+    let twice = AtomicUsize::new(0);
+    sweep(&what, least, |n| {
+        let mut left = Vec::new();
+        for m in 1.. {
+            let trial = Trial::ready_for(act, None);
+            trial.act(act, Some(first(n)));
+            if !trial.fired() {
+                return (false, Ok(()));
+            }
+            std::fs::remove_file(trial.path("fault.fired")).unwrap();
+            if trial.path("git.log").exists() {
+                trial.forget_git();
+            }
+            trial.act(Act::Recover, Some(second(m)));
+            let settled = trial.status_once_recovered();
+            if !trial.fired() {
+                // This recovery had no fault, so it says how the turn ended:
+                // one that completed is not run again because the first
+                // recovery of it was cut off.
+                let other = left.iter().position(|status| *status != settled);
+                let agreed = check(other.is_none(), || {
+                    format!("{settled:?}, but with a fault in its recovery {left:?}")
+                });
+                return (true, agreed);
+            }
+            left.push(settled);
+            twice.fetch_add(1, Ordering::SeqCst);
+            if let Err(why) = trial.judged(act) {
+                return (true, Err(format!("and at {m} of its recovery: {why}")));
+            }
+        }
+        unreachable!("a recovery has an end")
+    });
+    // Every cut leaves something to recover, and that is written down.
+    let twice = twice.into_inner();
+    assert!(twice >= least, "{what}: only {twice} second faults fired");
 }
 
 #[test]
@@ -636,11 +934,7 @@ fn a_checkout_cut_short_is_made_again_not_taken_for_work() {
 fn sweep_pairs(first: Act, second: Act, least: usize, fault: impl Fn(usize) -> Fault + Sync) {
     let what = format!("{first:?} held at {:?} for {second:?}", fault(0));
     sweep(&what, least, |n| {
-        let trial = Trial::new();
-        if first != Act::Run {
-            assert!(trial.act(Act::Run, None).success(), "the turn before");
-            std::fs::remove_file(trial.path("git.log")).unwrap();
-        }
+        let trial = Trial::ready_for(first, None);
         let mut one = trial.command(first, Some(fault(n))).spawn().unwrap();
         let reached = trial.path("fault.reached");
         wait::until("the first engine is held or done", || {
@@ -662,9 +956,11 @@ fn sweep_pairs(first: Act, second: Act, least: usize, fault: impl Fn(usize) -> F
         std::fs::write(trial.path("fault.go"), "").unwrap();
         let one = one.wait().unwrap();
         let two = two.wait().unwrap();
-        let judged = trial
-            .explained(first, one.success(), second, two.success())
-            .map_err(|why| format!("{why} (first: {one}, second: {two}, held out: {done})"));
+        let judged = match first.after() {
+            Some(Act::Plan) => trial.decided_once(first, one.success(), second, two.success()),
+            _ => trial.explained(first, one.success(), second, two.success()),
+        }
+        .map_err(|why| format!("{why} (first: {one}, second: {two}, held out: {done})"));
         (true, judged)
     });
 }
@@ -742,4 +1038,148 @@ fn a_turn_cancelled_at_any_commit_settles() {
 #[test]
 fn a_turn_removed_at_any_commit_leaves_nothing_or_all_of_it() {
     sweep_pairs(Act::Run, Act::Remove, 25, |n| Fault::Commit("pause", n));
+}
+
+/// Held once a record is read, which is what it writes back with the lease:
+/// whatever the other did in between is not undone.
+#[test]
+fn what_another_engine_does_after_a_read_is_never_undone() {
+    let read = |n| Fault::Commit("pause-read", n);
+    for (first, second) in [
+        (Act::Merge, Act::Merge),
+        (Act::Merge, Act::Send),
+        (Act::Send, Act::Merge),
+        (Act::Merge, Act::Remove),
+    ] {
+        sweep_pairs(first, second, 1, read);
+    }
+}
+
+#[test]
+fn a_plan_is_decided_once() {
+    let read = |n| Fault::Commit("pause-read", n);
+    let commit = |n| Fault::Commit("pause", n);
+    for (first, second) in [
+        (Act::Approve, Act::Approve),
+        (Act::Approve, Act::Reject),
+        // Approved as read, and written again since: refused.
+        (Act::Approve, Act::Replan),
+        (Act::Replan, Act::Approve),
+        (Act::Reject, Act::Approve),
+    ] {
+        sweep_pairs(first, second, 1, read);
+        sweep_pairs(first, second, 2, commit);
+    }
+}
+
+#[test]
+fn a_decision_on_a_plan_survives_a_crash_or_a_failure_at_every_commit() {
+    for (act, least) in [(Act::Approve, 10), (Act::Replan, 10), (Act::Reject, 3)] {
+        for mode in ["before", "after", "fail", "fail-from"] {
+            sweep_faults(act, least, |n| Fault::Commit(mode, n));
+        }
+    }
+}
+
+#[test]
+fn a_planning_turn_survives_a_crash_at_every_commit() {
+    for mode in ["before", "after"] {
+        sweep_faults(Act::Plan, 20, |n| Fault::Commit(mode, n));
+    }
+}
+
+#[test]
+fn a_turn_survives_a_crash_and_then_one_in_its_recovery() {
+    for second in ["before", "after"] {
+        sweep_twice(
+            Act::Run,
+            20,
+            |n| Fault::Commit("after", n),
+            |m| Fault::Commit(second, m),
+        );
+    }
+}
+
+#[test]
+fn a_turn_survives_a_crash_and_then_a_failed_write_in_its_recovery() {
+    sweep_twice(
+        Act::Run,
+        20,
+        |n| Fault::Commit("after", n),
+        |m| Fault::Commit("fail", m),
+    );
+}
+
+#[test]
+fn a_merge_survives_a_crash_and_then_one_in_its_recovery() {
+    for first in [(|n| Fault::Commit("after", n)) as fn(usize) -> Fault, |n| {
+        Fault::Git("after", n)
+    }] {
+        sweep_twice(Act::Merge, 4, first, |m| Fault::Commit("before", m));
+    }
+}
+
+/// The sweeps of the store's commits, with the store in PostgreSQL.
+#[cfg(feature = "postgres")]
+mod postgres {
+    use super::*;
+
+    fn sweep(act: Act, least: usize, mode: &'static str) {
+        if std::env::var("BY_TEST_POSTGRES_URL").map_or(true, |url| url.is_empty()) {
+            eprintln!("skipped: set BY_TEST_POSTGRES_URL to run the PostgreSQL fault sweeps");
+            return;
+        }
+        let scope = format!(
+            "sweep-{}-{act:?}-{mode}",
+            branchyard_support::new_ulid().unwrap()
+        );
+        sweep_faults_in(Some(&scope), act, least, |n| Fault::Commit(mode, n));
+    }
+
+    #[test]
+    fn a_turn_survives_a_crash_before_every_commit() {
+        sweep(Act::Run, 25, "before");
+    }
+
+    #[test]
+    fn a_turn_survives_a_crash_after_every_commit() {
+        sweep(Act::Run, 25, "after");
+    }
+
+    #[test]
+    fn a_turn_survives_one_failed_commit_wherever_it_is() {
+        sweep(Act::Run, 25, "fail");
+    }
+
+    /// Only a database server has this one: it committed, and the engine is
+    /// told that it did not.
+    #[test]
+    fn a_turn_survives_a_commit_whose_answer_was_lost_wherever_it_is() {
+        sweep(Act::Run, 25, "lost");
+    }
+
+    #[test]
+    fn a_turn_survives_a_database_that_goes_away_wherever_it_does() {
+        sweep(Act::Run, 25, "fail-from");
+    }
+
+    #[test]
+    fn a_second_turn_survives_a_lost_answer_wherever_it_is() {
+        sweep(Act::Send, 20, "lost");
+    }
+
+    #[test]
+    fn a_merge_survives_a_fault_at_every_commit() {
+        for mode in ["before", "after", "fail", "lost", "fail-from"] {
+            sweep(Act::Merge, 4, mode);
+        }
+    }
+
+    #[test]
+    fn a_decision_on_a_plan_survives_a_fault_at_every_commit() {
+        for mode in ["after", "lost"] {
+            sweep(Act::Approve, 10, mode);
+            sweep(Act::Reject, 3, mode);
+        }
+    }
 }

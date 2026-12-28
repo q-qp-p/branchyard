@@ -97,11 +97,11 @@ pub(crate) fn adopt(yard: &Yard, spec: AdoptSpec) -> Result<Branch, Error> {
     )
     .inspect_err(|_| store.release(&name))?;
     let lease = match store
-        .acquire(&record)
+        .create(&record, &[])
         .inspect_err(|_| store.release(&name))?
     {
         Taken::Granted(lease) => lease,
-        Taken::Stale => return Err(Error::Running(name)),
+        Taken::Stale | Taken::Changed => return Err(Error::Running(name)),
     };
     let (mut record, lease) = run::materialize(yard, record, lease)?;
     if let BranchStatus::Failed { reason } = &record.info.status {

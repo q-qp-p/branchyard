@@ -197,11 +197,28 @@ A turn that ended and whose work could not be committed ends `failed: snapshot f
 
 ### The fault sweep
 
-`crates/branchyard/src/fault_sweep.rs` runs a real engine with the fake agent and breaks it at every step, one step per run: it dies before and after each store commit and each `git` call, one commit or one `git` call fails, or the store stops taking writes from a point on. It does so for a first turn, a second turn and a merge. After each, one set of checks must hold: recovery settles the branch, runs nothing and has nothing left to do a second time; the record agrees with its log; the way on that the branch offers works; and merging leaves the target with the tree of a run without a fault, integrated once.
+`crates/branchyard/src/fault_sweep.rs` runs a real engine with the fake agent and breaks it at every step, one step per run: it dies before and after each store commit and each `git` call, one commit or one `git` call fails, or the store stops taking writes from a point on. It does so for a first turn, a second turn, a merge, a planning turn and each decision about a plan. After each, one set of checks must hold: recovery settles the branch, runs nothing and has nothing left to do a second time; the record agrees with its log; the way on that the branch offers works; and merging leaves the target with the tree of a run without a fault, integrated once.
 
-At the same points it holds one engine and lets a second one act on the branch: a merge against a removal, a second merge and a new turn, and a turn against a cancel and a removal. That runs every schedule with one switch between them at those points.
+At the same points it holds one engine and lets a second one act on the branch: a merge against a removal, a second merge and a new turn, and a turn against a cancel and a removal. That runs every schedule with one switch between them at those points. It also holds an engine right after each time it reads a record, which is what it takes the branch's lease with: a merge or a turn another engine makes in between must not be undone, and of two decisions on one plan only one may count.
 
-The faults exist only in the crate's unit tests; no shipped binary has them. Each check counts how often its fault fired and fails below a floor, so a sweep that stops reaching the engine is an error. Evidence: hermetic, on SQLite. Not done: faults on PostgreSQL, in a sandbox provider's calls or in a plan approval, power loss below the file system, and two switches between engines.
+Four more sweeps use the same checks:
+
+- **Two faults.** A turn or a merge is cut off at every commit, and its recovery is cut off, or a write in it fails, at every commit of its own.
+- **PostgreSQL** (with `BY_TEST_POSTGRES_URL`, the `postgres` feature). A turn, a second turn, a merge and a decision on a plan, at every transaction, with one fault only a server has: the commit is durable and the engine is told that it failed.
+- **A sandbox provider.** A turn in a container, with every call to the Docker command line cut off before or after it, failed, or done and its answer lost. No container may be left, nor listed as running.
+- **A power cut.** After each durable commit every process is stopped, and each file of the repository goes back to what its last `fsync` left, empty if there was none.
+
+The faults exist only in the crate's unit tests; no shipped binary has them. Each check counts how often its fault fired and fails below a floor, so a sweep that stops reaching the engine is an error. Evidence: hermetic, on 28 December 2026: on SQLite, on PostgreSQL 16 on the same machine, and through a stand-in for the Docker command line. Not done: a real Docker daemon, the Agent Sandbox, Substrate and Microsandbox providers, a PostgreSQL server that is itself restarted, two switches between engines, and a real power cut. The power sweep keeps every created, renamed or removed file name, so it does not try a directory entry that was never synced.
+
+### When the power goes
+
+A process that dies loses nothing it wrote. A machine that stops loses what had not reached the disk, and git by default leaves objects and references to the operating system. The engine's own records are synced, so a record could name a commit whose file was empty, and a merge could leave the target branch empty.
+
+- Every `git` command the engine runs has `core.fsync=all`: objects, references and the index are on the disk before the engine records them. `git mktree` and `git merge-tree` do not read that setting (seen with git 2.43), so what they write is synced after them. The files that make a directory a worktree are synced when it is made.
+- Checked-out files are not synced; there are as many as the repository has. After a restart, recovery and the branch's next turn compare each file with the index: one that is shorter than git wrote it, and not modified since, is written again, and the branch's log says so.
+- A turn that had ended, but whose work was not committed when the machine stopped, ends `interrupted` and not `ready`, because files the harness wrote last may be empty. `by send --retry` submits its prompt again.
+
+After a restart the branch's lease has to run out before it is recovered, since the engine cannot tell a restarted machine from another of the same name. Your own checkout is not protected: files a merge updated there may be empty after a power cut, as after any `git pull`; `git status` shows them and `git checkout` restores them.
 
 ### Reservations
 

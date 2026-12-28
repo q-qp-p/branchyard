@@ -401,6 +401,54 @@ fn a_same_size_rewrite_in_the_checkout_second_is_diffed() {
     }
 }
 
+/// A power cut leaves files git checked out empty, with the time they were
+/// written: those come back, and nothing that was changed since does.
+#[test]
+fn files_a_power_cut_emptied_are_written_again() {
+    let f = Fixture::new();
+    for name in ["lost.txt", "new\nline.txt", "edited.txt", "cleared.txt"] {
+        fs::write(f.root().join(name), "as committed\n").unwrap();
+    }
+    git(&f.root(), &["add", "."]);
+    git(&f.root(), &["commit", "-q", "-m", "more"]);
+    let ws = f.workspace("child");
+    for name in ["lost.txt", "new\nline.txt"] {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(ws.path.join(name))
+            .unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        file.set_len(0).unwrap();
+        file.set_modified(written).unwrap();
+    }
+    let index = ws
+        .path
+        .join(git(&ws.path, &["rev-parse", "--git-path", "index"]).trim());
+    let written = fs::metadata(index).unwrap().modified().unwrap();
+    let later = written + Duration::from_secs(5);
+    for (name, text) in [("edited.txt", "mine\n"), ("cleared.txt", "")] {
+        fs::write(ws.path.join(name), text).unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.path.join(name))
+            .unwrap();
+        file.set_modified(later).unwrap();
+    }
+    // Started before the index was written: nothing can have been lost.
+    let none: Vec<String> = Vec::new();
+    assert_eq!(ws.restore_unsynced(Some(0)).unwrap(), none);
+    assert_eq!(
+        ws.restore_unsynced(Some(u64::MAX)).unwrap(),
+        ["lost.txt", "new\nline.txt"]
+    );
+    let read = |name: &str| fs::read_to_string(ws.path.join(name)).unwrap();
+    assert_eq!(read("lost.txt"), "as committed\n");
+    assert_eq!(read("new\nline.txt"), "as committed\n");
+    assert_eq!(read("edited.txt"), "mine\n");
+    assert_eq!(read("cleared.txt"), "");
+    assert_eq!(ws.restore_unsynced(None).unwrap(), none);
+}
+
 #[test]
 fn snapshot_without_changes_is_none() {
     let fixture = Fixture::new();

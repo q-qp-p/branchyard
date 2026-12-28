@@ -334,8 +334,45 @@ fn event(n: u64) -> RecordedEvent {
 fn granted(acquired: Acquired) -> Fence {
     match acquired {
         Acquired::Granted(fence) => fence,
-        Acquired::Held(row) => panic!("held by {row:?}"),
+        other => panic!("not granted: {other:?}"),
     }
+}
+
+/// A lease is taken from the record its engine read, or not at all, and what
+/// it says is written with it.
+pub(crate) fn taken_as_read(s: Opened) {
+    let store = &s.backend;
+    assert!(store.reserve("b", &owner("a")).unwrap());
+    let first = granted(store.acquire(&record("b"), &owner("a"), TTL).unwrap());
+    let read = store.read("b").unwrap().unwrap();
+    // Another engine's turn ends in between.
+    let mut merged = read.clone();
+    merged.info.turns += 1;
+    store
+        .finish(&first, Some(&Ending::settled(&merged)))
+        .unwrap();
+    let said = store.events_since("b", 0, 100).unwrap().len();
+    let mut next = read.clone();
+    next.info.prompt = "from an old record".into();
+    let from = |seen: &Record| {
+        store
+            .acquire_from(Some(seen), &next, &[event(1)], &owner("b"), TTL)
+            .unwrap()
+    };
+    assert!(matches!(from(&read), Acquired::Changed));
+    let stored = store.read("b").unwrap().unwrap();
+    assert_eq!(stored.info.turns, merged.info.turns);
+    assert_ne!(stored.info.prompt, next.info.prompt);
+    assert_eq!(store.events_since("b", 0, 100).unwrap().len(), said);
+    assert!(store.leases().unwrap().is_empty());
+    granted(from(&stored));
+    assert_eq!(
+        store.read("b").unwrap().unwrap().info.prompt,
+        next.info.prompt
+    );
+    assert_eq!(store.events_since("b", 0, 100).unwrap().len(), said + 1);
+    // Held, it is the holder that is told of, whatever was read.
+    assert!(matches!(from(&read), Acquired::Held(_)));
 }
 
 pub(crate) fn fencing(s: Opened) {
@@ -3866,7 +3903,7 @@ pub(crate) fn timers(s: Opened) {
 /// Generate one `#[test]` per conformance check for a backend.
 macro_rules! suite {
     ($open:expr) => {
-        suite!($open; fencing, expiry, steps, cancels, steers, records, removed_children,
+        suite!($open; fencing, taken_as_read, expiry, steps, cancels, steers, records, removed_children,
             reservations, events,
             concurrent_appends, contended_feed, races, storage, artifact_capture, messages, message_logs, delivery, handoffs, handoff_fencing, handoff_retries, graph, ports, sandboxes,
             outcomes, knowledge, memory_observations, memory_rows, memory_fence, memory_commit_order, pools, usage, effects, timers,

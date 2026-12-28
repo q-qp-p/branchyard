@@ -47,11 +47,9 @@ pub(crate) fn open_with(
 /// removal, keeping its record. Refused while a turn runs on it.
 pub(crate) fn hold(yard: &Yard, name: &str) -> Result<(Record, Lease), Error> {
     recover::stale(yard, name)?;
-    let store = yard.store();
-    let record = store.read(name)?;
-    match store.acquire(&record)? {
-        Taken::Granted(lease) => Ok((record, lease)),
-        Taken::Stale => Err(Error::Running(name.to_owned())),
+    match yard.store().hold(name)? {
+        (record, Taken::Granted(lease)) => Ok((record, lease)),
+        (_, Taken::Stale | Taken::Changed) => Err(Error::Running(name.to_owned())),
     }
 }
 

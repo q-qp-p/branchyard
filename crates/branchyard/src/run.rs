@@ -150,9 +150,10 @@ pub(crate) fn create(yard: &Yard, mut new: NewBranch<'_>) -> Result<(Record, Lea
     if let Some(joining) = &joining {
         crate::tasks::attach(&yard.root, joining, &record.info.name)?;
     }
-    let lease = match store.acquire(&record)? {
+    let planning = crate::plan::planning(&record).then(crate::plan::planning_event);
+    let lease = match store.create(&record, planning.as_slice())? {
         Taken::Granted(lease) => lease,
-        Taken::Stale => return Err(Error::Running(record.info.name.clone())),
+        Taken::Stale | Taken::Changed => return Err(Error::Running(record.info.name.clone())),
     };
     materialize(yard, record, lease)
 }
@@ -427,6 +428,44 @@ pub(crate) fn keep_first_prompt(record: &mut Record) {
     });
 }
 
+/// Write again the files of `record`'s worktree that a power cut emptied,
+/// before a turn or a snapshot takes them for the work, and say so in its
+/// log. `booted_ms` as in [`branchyard_workspace::Workspace::restore_unsynced`].
+pub(crate) fn restore_unsynced(
+    yard: &Yard,
+    record: &Record,
+    fence: &crate::state::Fence,
+    booted_ms: Option<u64>,
+) -> Result<(), Error> {
+    let branch = names::validate(&record.info.name)?;
+    let _lock = git::lock();
+    let Some(workspace) = yard.repo.workspace(&branch).map_err(git::error)? else {
+        return Ok(());
+    };
+    let restored = workspace.restore_unsynced(booted_ms).map_err(git::error)?;
+    if restored.is_empty() {
+        return Ok(());
+    }
+    let some = restored.iter().take(3).cloned().collect::<Vec<_>>();
+    let more = if restored.len() > some.len() {
+        ", ..."
+    } else {
+        ""
+    };
+    let event = crate::RecordedEvent {
+        at_ms: now_ms(),
+        activity: crate::Activity::Warning(format!(
+            "the machine stopped before {} of its files reached the disk; written again as git \
+             last saw them: {}{more}",
+            restored.len(),
+            some.join(", ")
+        )),
+    };
+    yard.store()
+        .append(&record.info.name, &event, Some(fence))
+        .map(|_| ())
+}
+
 /// Settle a branch that was created but whose turn will not run.
 pub(crate) fn abandon(lease: Lease, mut record: Record, why: &Error) {
     keep_first_prompt(&mut record);
@@ -436,13 +475,12 @@ pub(crate) fn abandon(lease: Lease, mut record: Record, why: &Error) {
     branchyard_support::best_effort("finish the lease", lease.finish(&Ending::settled(&record)));
 }
 
-/// Start a new top-level branch's plan and goal, as `options` ask, under
+/// Start a new top-level branch's goal, as `options` ask, under
 /// its first turn's lease. A branch that cannot have them is abandoned.
 pub(crate) fn begin_new(
     yard: &Yard,
     record: &mut Record,
     lease: &Lease,
-    profile: &'static Profile,
     options: &TaskOptions,
 ) -> Result<(), Error> {
     // Written before the turn runs, so an engine that stops in it leaves
@@ -454,9 +492,6 @@ pub(crate) fn begin_new(
     }
     if changed {
         yard.store().write_fenced(record, lease.fence())?;
-    }
-    if options.plan {
-        crate::plan::begin(yard, record, lease.fence(), profile)?;
     }
     if let Some(goal) = &options.goal {
         crate::goal::begin(yard, record, lease.fence(), goal)?;
@@ -592,7 +627,7 @@ pub(crate) fn run(yard: &Yard, prompt: &str, options: &TaskOptions) -> Result<Br
         },
     );
     let (mut record, lease) = record.inspect_err(|_| store.release(&name))?;
-    if let Err(error) = begin_new(yard, &mut record, &lease, launch.profile, options) {
+    if let Err(error) = begin_new(yard, &mut record, &lease, options) {
         abandon(lease, record, &error);
         return Err(error);
     }
@@ -696,7 +731,7 @@ pub(crate) fn run_on(
             },
         )
         .and_then(|(mut record, lease)| {
-            match begin_new(yard, &mut record, &lease, launch.profile, options) {
+            match begin_new(yard, &mut record, &lease, options) {
                 Ok(()) => Ok((record, lease)),
                 Err(error) => {
                     abandon(lease, record, &error);
@@ -881,7 +916,7 @@ pub(crate) fn run_attempts(
                     return Err(error);
                 }
             }
-            if let Err(error) = begin_new(yard, &mut record, &lease, launch.profile, options) {
+            if let Err(error) = begin_new(yard, &mut record, &lease, options) {
                 abandon(lease, record, &error);
                 return Err(error);
             }
@@ -1177,8 +1212,8 @@ pub(crate) fn retry_prompt(record: &Record) -> Result<String, Error> {
         let name = &record.info.name;
         Error::Denied(format!(
             "{name} has no cut-off turn to retry: --retry submits again the prompt of a turn \
-             its engine stopped in, until a prompt reaches its harness. Send it a prompt \
-             instead, `by send {name} \"<prompt>\"`"
+             its engine stopped in, or that failed before its harness had it, until a prompt \
+             reaches its harness. Send it a prompt instead, `by send {name} \"<prompt>\"`"
         ))
     })
 }
@@ -1194,21 +1229,25 @@ pub(crate) fn prepare_send(
     options: &TaskOptions,
     idle: bool,
 ) -> Result<Prepared, Error> {
-    prepare_send_with(yard, name, prompt, options, idle, false)
+    let start = match idle {
+        true => Start::Idle,
+        false => Start::Send,
+    };
+    prepare(yard, name, prompt, options, start)?.ok_or_else(|| Error::Running(name.to_owned()))
 }
 
-/// [`prepare_send`]; `plan` also takes a branch awaiting plan approval, as
-/// an approval or a re-plan does (`crate::plan`). A plain send refuses it.
-pub(crate) fn prepare_send_with(
+/// [`prepare_send`] for an approval or a re-plan (`crate::plan`): only a
+/// branch awaiting plan approval, whose plan moves as `decision` says in the write
+/// that takes the lease, so no crash leaves the turn started and the plan
+/// awaiting. `None` when it awaits no such decision, or no longer does.
+pub(crate) fn prepare_plan(
     yard: &Yard,
     name: &str,
     prompt: &str,
     options: &TaskOptions,
-    idle: bool,
-    plan: bool,
-) -> Result<Prepared, Error> {
-    prepare(yard, name, prompt, options, idle, plan, false)?
-        .ok_or_else(|| Error::Running(name.to_owned()))
+    decision: &crate::plan::Decision,
+) -> Result<Option<Prepared>, Error> {
+    prepare(yard, name, prompt, options, Start::Plan(decision))
 }
 
 /// The automatic wake of a branch waiting on its children
@@ -1220,20 +1259,61 @@ pub(crate) fn prepare_wake(
     prompt: &str,
     options: &TaskOptions,
 ) -> Result<Option<Prepared>, Error> {
-    prepare(yard, name, prompt, options, true, false, true)
+    prepare(yard, name, prompt, options, Start::Wake)
 }
 
-/// `prompt` is what the turn was asked for. It is stored with the lease, so
-/// an engine that stops before submitting it leaves it for `--retry`.
+/// Why a turn starts, which decides the branches it may start on.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    Send,
+    /// A send that also refuses a branch whose status says it is running.
+    Idle,
+    Plan(&'a crate::plan::Decision),
+    Wake,
+}
+
+/// Prepare a turn from the branch as it is when its lease is taken: another
+/// engine's change in between starts the preparation over.
 fn prepare(
     yard: &Yard,
     name: &str,
     prompt: &str,
     options: &TaskOptions,
-    idle: bool,
-    plan: bool,
-    wake: bool,
+    start: Start<'_>,
 ) -> Result<Option<Prepared>, Error> {
+    loop {
+        match prepare_once(yard, name, prompt, options, start)? {
+            Attempt::Ready(prepared) => return Ok(Some(*prepared)),
+            Attempt::NotParked => return Ok(None),
+            Attempt::Changed => {}
+        }
+    }
+}
+
+/// What [`prepare_once`] came to.
+enum Attempt {
+    Ready(Box<Prepared>),
+    /// Not in the state [`Start::Wake`] or [`Start::Plan`] starts from.
+    NotParked,
+    /// Another engine changed the branch meanwhile.
+    Changed,
+}
+
+/// `prompt` is what the turn was asked for. It is stored with the lease, so
+/// an engine that stops before submitting it leaves it for `--retry`.
+fn prepare_once(
+    yard: &Yard,
+    name: &str,
+    prompt: &str,
+    options: &TaskOptions,
+    start: Start<'_>,
+) -> Result<Attempt, Error> {
+    let wake = matches!(start, Start::Wake);
+    let decision = match start {
+        Start::Plan(decision) => Some(decision),
+        _ => None,
+    };
+    let plan = decision.is_some();
     if let Some(patch) = &options.session_patch {
         if plan || wake {
             return Err(Error::Denied(
@@ -1250,16 +1330,20 @@ fn prepare(
     let store = yard.store();
     recover::stale(yard, name)?;
     let mut record = store.read(name)?;
+    let seen = record.clone();
     // What is still held after recovery belongs to a live engine.
     if store.backend().leases()?.iter().any(|l| l.branch == name) {
         return Err(Error::Running(name.to_owned()));
     }
-    if idle && record.info.status == BranchStatus::Running {
+    if decision.is_some_and(|decision| !decision.is_awaited(&record)) {
+        return Ok(Attempt::NotParked);
+    }
+    if !matches!(start, Start::Send) && record.info.status == BranchStatus::Running {
         return Err(Error::Running(name.to_owned()));
     }
     match &record.info.status {
         BranchStatus::WaitingOnChildren => {}
-        _ if wake => return Ok(None),
+        _ if wake => return Ok(Attempt::NotParked),
         BranchStatus::Waiting => {
             return Err(Error::Denied(format!(
                 "{name} is waiting for its prerequisites and has not started; it starts when \
@@ -1288,6 +1372,10 @@ fn prepare(
         }
         _ => {}
     }
+    let decided = match (decision, record.plan.as_mut()) {
+        (Some(decision), Some(plan)) => plan.decide(decision),
+        _ => Vec::new(),
+    };
     let profile = profiles::by_id(&record.info.profile)
         .ok_or_else(|| Error::UnknownHarness(record.info.profile.clone()))?;
     if let Some(id) = &options.harness {
@@ -1564,36 +1652,43 @@ fn prepare(
     };
     // A cancel is bound to the turn it was asked of, so one meant for an
     // earlier turn cannot stop this one.
-    let lease = match wake {
-        true => match store.graph().claim_if(
-            &record,
-            store.owner(),
-            crate::state::LEASE_TTL,
-            crate::wake::is_parked,
-        )? {
-            Some(fence) => crate::state::Lease::new(store.clone(), fence)?,
-            None => return Ok(None),
-        },
-        false => match store.acquire(&record)? {
-            Taken::Granted(lease) => lease,
-            Taken::Stale => return Err(Error::Running(name.to_owned())),
-        },
+    let lease = match store.acquire_saying(&seen, &record, &decided) {
+        Ok(Taken::Granted(lease)) => lease,
+        Ok(Taken::Changed) => return Ok(Attempt::Changed),
+        // Another engine woke it.
+        Ok(Taken::Stale) | Err(Error::Running(_)) if wake => return Ok(Attempt::NotParked),
+        Ok(Taken::Stale) => return Err(Error::Running(name.to_owned())),
+        Err(error) => return Err(error),
     };
     // Its first turn never ran and left no worktree: this one makes it. A
     // worktree that cannot be made leaves the record `Failed`, which the
     // engine records as this turn's end.
     let (record, lease) = match make {
         true => materialize(yard, record, lease)?,
-        false => (record, lease),
+        false => {
+            restore_unsynced(yard, &record, lease.fence(), crate::proc::booted_ms())?;
+            (record, lease)
+        }
     };
-    Ok(Some(Prepared {
+    if let Some(observer) = &options.observer {
+        for event in decided {
+            record::observe(
+                observer,
+                &crate::BranchEvent {
+                    branch: name.to_owned(),
+                    activity: event.activity,
+                },
+            );
+        }
+    }
+    Ok(Attempt::Ready(Box::new(Prepared {
         record,
         lease,
         profile,
         command,
         mode,
         note,
-    }))
+    })))
 }
 
 /// A send's provisioning keeps the session on the model and reasoning
@@ -2080,12 +2175,15 @@ pub(crate) fn reincarnate_with(
         }
     }
     // Best-effort and informational only: never blocks the new branch from
-    // starting, and races harmlessly with a concurrent write to the old
-    // branch the way any out-of-turn `store.write` does.
-    if let Ok(mut old) = store.read(name) {
-        old.info.superseded_by = Some(new_name);
-        branchyard_support::best_effort("mark the old branch as superseded", store.write(&old));
-    }
+    // starting. Under the old branch's lease, so that it undoes nothing
+    // another engine is writing there.
+    branchyard_support::best_effort(
+        "mark the old branch as superseded",
+        crate::ops::hold(yard, name).and_then(|(mut old, lease)| {
+            old.info.superseded_by = Some(new_name);
+            store.write_fenced(&old, lease.fence())
+        }),
+    );
     engine::execute(
         Turn {
             yard,

@@ -172,10 +172,10 @@ impl Yard {
             ));
         }
         let store = self.store();
-        let record = store.read(branch)?;
-        let lease = match store.acquire(&record)? {
+        let (record, taken) = store.hold(branch)?;
+        let lease = match taken {
             Taken::Granted(lease) => lease,
-            Taken::Stale => {
+            Taken::Stale | Taken::Changed => {
                 return Err(Error::Unsupported(
                     "recover the stale execution lease before controlling its runtime".into(),
                 ))

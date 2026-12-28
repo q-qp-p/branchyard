@@ -3085,6 +3085,9 @@ pub(crate) fn conclude(
             // The worktree is no longer at a known checkpoint.
             true => record.checkpoint = None,
         }
+    } else if matches!(record.info.status, BranchStatus::Failed { .. }) && record.retry.is_none() {
+        // Nothing ran: `--retry` asks again for what the turn was asked for.
+        record.retry = Some(crate::checkpoint::asked_text(prompt).to_owned());
     }
     // A planning turn that completed proposes its plan and waits.
     crate::plan::conclude(yard, record, recorder, changed)?;

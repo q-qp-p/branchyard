@@ -11,13 +11,17 @@
 //! - `pause`: once the commit is durable, the process creates
 //!   `<BY_FAULT_AT>.reached` and waits for `<BY_FAULT_AT>.go`, so another
 //!   engine can run in between.
+//! - `pause-read`: as `pause`, once the `n`th read of a record is back:
+//!   what it read may be out of date when the engine goes on.
+//! - `lost`: that commit is durable and the engine is told that it failed,
+//!   as when a database server's answer is lost with the connection.
 //! - `count`: nothing fails; [`synced`] says how many there were.
 //!
 //! With `BY_FAULT_AT` set, a fault that fires leaves `<BY_FAULT_AT>.fired`:
 //! a sweep that never reached its point tested nothing, and must say so.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use crate::Error;
@@ -29,6 +33,8 @@ enum Mode {
     Fail,
     FailFrom,
     Pause,
+    PauseRead,
+    Lost,
     Count,
 }
 
@@ -49,6 +55,8 @@ fn armed() -> Option<&'static Armed> {
                 "fail" => Mode::Fail,
                 "fail-from" => Mode::FailFrom,
                 "pause" => Mode::Pause,
+                "pause-read" => Mode::PauseRead,
+                "lost" => Mode::Lost,
                 "count" => Mode::Count,
                 other => panic!("unknown BY_FAULT mode {other}"),
             };
@@ -111,24 +119,50 @@ pub(crate) fn before_commit(full: bool) -> Result<u64, Error> {
     Ok(n)
 }
 
-/// Called once transaction `n` is durable.
-pub(crate) fn after_commit(n: u64) {
-    let Some(armed) = armed().filter(|armed| armed.at == n) else {
-        return;
+static STRUCK: AtomicBool = AtomicBool::new(false);
+
+/// Called once transaction `n` is durable: the fault strikes the first from
+/// its number on, since one that lost a conflict had a number and is tried
+/// again under the next.
+pub(crate) fn after_commit(n: u64) -> Result<(), Error> {
+    let Some(armed) = armed().filter(|armed| {
+        n >= armed.at
+            && matches!(armed.mode, Mode::After | Mode::Pause | Mode::Lost)
+            && !STRUCK.swap(true, Ordering::SeqCst)
+    }) else {
+        return Ok(());
     };
     match armed.mode {
         Mode::After => {
             fired();
             std::process::abort();
         }
-        Mode::Pause => {
+        Mode::Pause => pause(),
+        Mode::Lost => {
             fired();
-            let (Some(reached), Some(go)) = (marker(".reached"), marker(".go")) else {
-                panic!("a pause needs BY_FAULT_AT");
-            };
-            std::fs::write(reached, "").expect("write the reached marker");
-            branchyard_testkit::wait::until("the paused engine is let go", || go.exists());
+            return Err(Error::State("commit: connection closed".into()));
         }
         _ => {}
     }
+    Ok(())
+}
+
+static READS: AtomicU64 = AtomicU64::new(0);
+
+/// Called with a record read from the store and not used yet.
+pub(crate) fn after_read() {
+    if let Some(armed) = armed().filter(|armed| armed.mode == Mode::PauseRead) {
+        if READS.fetch_add(1, Ordering::SeqCst) + 1 == armed.at {
+            pause();
+        }
+    }
+}
+
+fn pause() {
+    fired();
+    let (Some(reached), Some(go)) = (marker(".reached"), marker(".go")) else {
+        panic!("a pause needs BY_FAULT_AT");
+    };
+    std::fs::write(reached, "").expect("write the reached marker");
+    branchyard_testkit::wait::until("the paused engine is let go", || go.exists());
 }

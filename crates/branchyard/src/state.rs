@@ -276,6 +276,17 @@ pub(crate) struct RemovedChild {
 }
 
 impl Record {
+    /// Whether this, as it was read, is still what is `stored`.
+    pub(crate) fn is_stored_as(&self, stored: Option<&Record>) -> Result<bool, Error> {
+        let value = |record: &Record| {
+            serde_json::to_value(record).map_err(|e| Error::State(format!("compare records: {e}")))
+        };
+        match stored {
+            Some(stored) => Ok(value(stored)? == value(self)?),
+            None => Ok(false),
+        }
+    }
+
     /// What this branch and its descendants have spent: its own reported
     /// cost, its removed children's, and its children's, read with
     /// `read`. Unreported costs count as zero.
@@ -451,6 +462,8 @@ pub(crate) enum Acquired {
     Granted(Fence),
     /// Another owner holds the lease.
     Held(LeaseRow),
+    /// The stored record is not the one the caller read.
+    Changed,
 }
 
 /// A journaled step as [`Backend::begin_step`] found it.
@@ -578,7 +591,22 @@ pub(crate) trait Backend: Send + Sync + fmt::Debug {
     /// lease is held. Creating a reserved branch requires that `owner` made
     /// the reservation; one that was reclaimed and reserved again by
     /// another engine is refused with [`Error::BranchExists`].
-    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error>;
+    #[cfg(test)]
+    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
+        self.acquire_from(None, record, &[], owner, ttl)
+    }
+    /// [`Backend::acquire`], only if the stored record is still `seen`:
+    /// `record` was made from it, and writing one made from an older one
+    /// would undo what another engine did in between. `events` are appended
+    /// in the same transaction.
+    fn acquire_from(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+        owner: &Owner,
+        ttl: Duration,
+    ) -> Result<Acquired, Error>;
     fn renew(&self, fence: &Fence, ttl: Duration) -> Result<(), Error>;
     /// Write what `ending` says, if given, then release the lease:
     /// atomically.
@@ -1228,8 +1256,11 @@ impl Store {
         branchyard_support::best_effort("release a name reservation", self.backend.release(name));
     }
 
-    /// Replace the record outside any turn. The `children` already stored
-    /// are kept.
+    /// Replace the record outside any turn, for tests that build one: the
+    /// engine changes a record only under its lease, so that it never
+    /// undoes another engine's change. The `children` already stored are
+    /// kept.
+    #[cfg(test)]
     pub fn write(&self, record: &Record) -> Result<(), Error> {
         self.backend.write(record, None)
     }
@@ -1249,9 +1280,10 @@ impl Store {
         if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
             return Err(Error::UnknownBranch(name.to_owned()));
         }
-        self.backend
-            .read(name)?
-            .ok_or_else(|| Error::UnknownBranch(name.to_owned()))
+        let read = self.backend.read(name)?;
+        #[cfg(test)]
+        crate::fault::after_read();
+        read.ok_or_else(|| Error::UnknownBranch(name.to_owned()))
     }
 
     /// Every created branch, oldest first.
@@ -1282,9 +1314,56 @@ impl Store {
     /// Write `record` and take its branch's lease for a new turn. Refused
     /// with [`Error::Running`] while a live engine holds it; a lease left by
     /// a stopped engine is reported as [`Taken::Stale`] for recovery first.
-    pub fn acquire(&self, record: &Record) -> Result<Taken, Error> {
-        match self.backend.acquire(record, &self.owner, LEASE_TTL)? {
+    /// `record` was made from `seen`, as [`Store::read`] returned it: once
+    /// another engine has changed the branch, nothing is written and the
+    /// answer is [`Taken::Changed`].
+    pub fn acquire(&self, seen: &Record, record: &Record) -> Result<Taken, Error> {
+        self.take(Some(seen), record, &[])
+    }
+
+    /// [`Store::acquire`], with the `events` that say why the record
+    /// changed, so that no crash separates the two.
+    pub fn acquire_saying(
+        &self,
+        seen: &Record,
+        record: &Record,
+        events: &[RecordedEvent],
+    ) -> Result<Taken, Error> {
+        let taken = self.take(Some(seen), record, events)?;
+        self.notify();
+        Ok(taken)
+    }
+
+    /// The lease of a branch whose name this engine reserved, written with
+    /// its first `record` and `events`.
+    pub fn create(&self, record: &Record, events: &[RecordedEvent]) -> Result<Taken, Error> {
+        self.take(None, record, events)
+    }
+
+    /// `name`'s record as stored, and its lease, taken from it.
+    pub fn hold(&self, name: &str) -> Result<(Record, Taken), Error> {
+        loop {
+            let record = self.read(name)?;
+            match self.acquire(&record, &record)? {
+                // Another engine finished with it in between.
+                Taken::Changed => {}
+                taken => return Ok((record, taken)),
+            }
+        }
+    }
+
+    fn take(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+    ) -> Result<Taken, Error> {
+        match self
+            .backend
+            .acquire_from(seen, record, events, &self.owner, LEASE_TTL)?
+        {
             Acquired::Granted(fence) => Ok(Taken::Granted(Lease::new(self.clone(), fence)?)),
+            Acquired::Changed => Ok(Taken::Changed),
             Acquired::Held(row) => match row.stale(self.backend.clock_ms()?) {
                 Some(_) => Ok(Taken::Stale),
                 None => Err(Error::Running(record.info.name.clone())),
@@ -1420,6 +1499,8 @@ pub(crate) enum Taken {
     Granted(Lease),
     /// Held by an engine that stopped; recover the branch, then retry.
     Stale,
+    /// Another engine changed the branch since it was read; read it again.
+    Changed,
 }
 
 /// A held lease, renewed by a [`Heartbeat`] while held. Released when
@@ -1430,6 +1511,8 @@ pub(crate) struct Lease {
     fence: Fence,
     heartbeat: Option<Heartbeat>,
     done: bool,
+    /// Not finished, it lapses rather than being released.
+    left: bool,
 }
 
 impl fmt::Debug for Lease {
@@ -1450,6 +1533,7 @@ impl Lease {
             fence,
             heartbeat: None,
             done: false,
+            left: false,
         };
         let heartbeat = Heartbeat::start(&lease.store, &lease.fence).map_err(|e| {
             Error::State(format!(
@@ -1476,7 +1560,11 @@ impl Lease {
     pub fn finish(mut self, ending: &Ending<'_>) -> Result<(), Error> {
         self.done = true;
         self.heartbeat.take();
-        self.store.backend.finish(&self.fence, Some(ending))?;
+        let finished = self.store.backend.finish(&self.fence, Some(ending));
+        if finished.is_err() && self.left {
+            self.lapse();
+        }
+        finished?;
         self.store.notify();
         Ok(())
     }
@@ -1486,6 +1574,26 @@ impl Lease {
         self.done = true;
         self.heartbeat.take();
         self.store.backend.finish(&self.fence, None)
+    }
+
+    /// From here on, dropping the lease unfinished, or failing to finish it,
+    /// leaves it lapsed instead of released: the next recovery takes the
+    /// branch over with its journal, which a released one no longer has a
+    /// claim to.
+    pub fn leave_to_recovery(&mut self) {
+        self.left = true;
+    }
+
+    /// Undo [`Lease::leave_to_recovery`].
+    pub fn release_if_dropped(&mut self) {
+        self.left = false;
+    }
+
+    fn lapse(&self) {
+        branchyard_support::best_effort(
+            "let a lease lapse for the next recovery",
+            self.store.backend.renew(&self.fence, Duration::ZERO),
+        );
     }
 
     /// Stop renewing the lease and leave it held in the store, for recovery
@@ -1501,7 +1609,9 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.heartbeat.take();
-        if !self.done {
+        if !self.done && self.left {
+            self.lapse();
+        } else if !self.done {
             // A lease dropped without finishing (an early return, a panic)
             // still has to be released, and nothing here can return the
             // error: so it is logged, and the lease expires on its own.
@@ -1684,9 +1794,9 @@ mod drop_tests {
 
     fn lease_on(store: &Store, name: &str) -> Lease {
         assert!(store.reserve(name).unwrap());
-        match store.acquire(&record(name)).unwrap() {
+        match store.create(&record(name), &[]).unwrap() {
             Taken::Granted(lease) => lease,
-            Taken::Stale => panic!("a fresh branch has no stale lease"),
+            _ => panic!("a fresh branch has no lease"),
         }
     }
 
@@ -1699,7 +1809,7 @@ mod drop_tests {
         assert!(events.is_empty(), "{events:?}");
         // Released: the branch can be leased again.
         assert!(matches!(
-            store.acquire(&record("quiet")).unwrap(),
+            store.create(&record("quiet"), &[]).unwrap(),
             Taken::Granted(_)
         ));
     }

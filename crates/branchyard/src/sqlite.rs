@@ -1053,7 +1053,7 @@ impl Sqlite {
         #[cfg(test)]
         {
             drop(guard);
-            crate::fault::after_commit(nth);
+            crate::fault::after_commit(nth)?;
         }
         Ok(value)
     }
@@ -1382,7 +1382,14 @@ impl Backend for Sqlite {
         })
     }
 
-    fn acquire(&self, record: &Record, owner: &Owner, ttl: Duration) -> Result<Acquired, Error> {
+    fn acquire_from(
+        &self,
+        seen: Option<&Record>,
+        record: &Record,
+        events: &[RecordedEvent],
+        owner: &Owner,
+        ttl: Duration,
+    ) -> Result<Acquired, Error> {
         let name = &record.info.name;
         let now = self.now();
         self.tx(true, |tx| {
@@ -1403,8 +1410,18 @@ impl Backend for Sqlite {
             if reserver.is_some_and(|reserver| reserver != owner.id) {
                 return Err(Error::BranchExists(name.clone()));
             }
+            if let (Some(seen), false) = (seen, held(tx, name)?) {
+                if !seen.is_stored_as(stored_record(tx, name)?.as_ref())? {
+                    return Ok(Acquired::Changed);
+                }
+            }
             match grant(tx, record, incarnation, owner, ttl, now)? {
-                Ok(fence) => Ok(Acquired::Granted(fence)),
+                Ok(fence) => {
+                    for event in events {
+                        insert_event(tx, name, event)?;
+                    }
+                    Ok(Acquired::Granted(fence))
+                }
                 Err(row) => Ok(Acquired::Held(row)),
             }
         })
@@ -4919,7 +4936,7 @@ mod tests {
     fn granted(acquired: Acquired) -> Fence {
         match acquired {
             Acquired::Granted(fence) => fence,
-            Acquired::Held(row) => panic!("held by {row:?}"),
+            other => panic!("not granted: {other:?}"),
         }
     }
 
