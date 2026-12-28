@@ -302,10 +302,19 @@ fn a_cut_off_turn_says_whether_it_may_be_gone_on_with() {
         wait::until("the prompt", || prompts(&events(&f.yard, "crashy")) == 1);
         assert_eq!(f.yard.cut_off("crashy").unwrap(), CutOff::Running);
         if cancelled {
-            // Held, so that the cancel is recorded and never seen.
+            // Held, so that the cancel is recorded and never seen; and held
+            // while this test has the store's write lock, so that the child
+            // is not stopped with it.
+            let mut store =
+                rusqlite::Connection::open(f.root.join(".branchyard/state.db")).unwrap();
+            store.busy_timeout(Duration::from_secs(30)).unwrap();
+            let lock = store
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
             let pid = child.id().to_string();
             let held = Command::new("kill").args(["-STOP", &pid]).status();
             assert!(held.unwrap().success());
+            drop(lock);
             assert_eq!(f.yard.cancel("crashy").unwrap(), ["crashy"]);
         }
         child.kill().unwrap();

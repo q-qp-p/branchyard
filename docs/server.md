@@ -915,13 +915,14 @@ by run --remote https://by.internal "migrate the billing tests" --yes --auto-res
 | a turn that was cut off | submits its prompt again, in the same session and worktree, after a note saying what happened |
 | a turn that had ended | records its result; nothing runs |
 | a turn that someone had asked to stop, a shutdown included | leaves the branch `interrupted` |
+| nothing, and someone else's branch has the planned name | ends the operation `interrupted`; nothing is sent to that branch |
 
 - **It repeats the prompt, not the work.** Files the lost turn wrote are still in the worktree. What it did elsewhere (a request it sent, a package it published) is not undone and may be done again: ask for this only for tasks that can stand it.
 - **It is bounded.** The count is written with the takeover, before anything runs, so a task that takes its worker down each time stops at `auto_resume`. The branch's own limits (`--max-turns`, `--budget-usd`) hold across resumes, and the request's own policy, secrets and principal are checked again as at the first start.
 - **One worker does it.** The takeover is the queue's claim, so of several servers on a database one goes on with the task, once the dead one's lease has expired (at once for a restart on the same host).
 - **Tasks with one harness only.** A fan is refused with `invalid_request`; a send, a fork or a delegated child whose worker died is recovered as interrupted. `by run` without `--remote` refuses the flag, since nothing outlives it to resume.
 
-Evidence: hermetic. `tests/signals.rs` kills the server binary with SIGKILL in the middle of two turns: the next server finishes one, and after a second kill the other, which had one resume, is `interrupted` and is not submitted a third time. Not done: a takeover by a server on another host, and a run with a real harness.
+Evidence: hermetic. `tests/signals.rs` kills the server binary with SIGKILL in the middle of two turns: the next server finishes one, and after a second kill the other, which had one resume, is `interrupted` and is not submitted a third time. Another test has someone take the planned name first. Not done: a takeover by a server on another host, and a run with a real harness.
 
 ### Worker labels
 

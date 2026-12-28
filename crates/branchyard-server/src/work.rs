@@ -186,7 +186,23 @@ impl Work {
                     stored.operation.branches.first(),
                     stored.operation.resumes > 0,
                 ) {
-                    match left_by_lost_worker(yard, name).map_err(sdk)? {
+                    let left = left_by_lost_worker(yard, name).map_err(sdk)?;
+                    let interrupted = |why: &str| ErrorBody {
+                        code: "interrupted".into(),
+                        message: format!("the worker running this operation stopped, and {why}"),
+                        detail: None,
+                    };
+                    // Planned names are not reserved: another caller may have
+                    // made a branch of this one before the task started.
+                    if left.is_some()
+                        && yard.branch(name).map_err(sdk)?.info().prompt != request.prompt
+                    {
+                        return Err(interrupted(&format!(
+                            "{name} is not the branch it was planned to make; nothing was sent \
+                             to it"
+                        )));
+                    }
+                    match left {
                         // It died before the branch was made.
                         None => {}
                         Some(CutOff::Prompt(prompt)) => {
@@ -208,14 +224,9 @@ impl Work {
                                 .map_err(sdk)
                         }
                         Some(CutOff::Running) => {
-                            return Err(ErrorBody {
-                                code: "interrupted".into(),
-                                message: format!(
-                                    "the worker running this operation lost it, but its turn on \
-                                     {name} is still running; it was not started again"
-                                ),
-                                detail: None,
-                            })
+                            return Err(interrupted(&format!(
+                                "its turn on {name} is still running; it was not started again"
+                            )))
                         }
                     }
                 }
@@ -449,8 +460,9 @@ const LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// What the worker that ran a task on `name` left there, once its lease has
 /// lapsed; `None` when it had not made the branch.
 fn left_by_lost_worker(yard: &Yard, name: &str) -> Result<Option<CutOff>, branchyard::Error> {
-    // Frees the name too, when that worker had only reserved it.
-    yard.recover()?;
+    // Frees the name too, when that worker had only reserved it. Another
+    // branch that cannot be recovered does not concern this one.
+    branchyard_support::best_effort("recover after a lost worker", yard.recover());
     let started = std::time::Instant::now();
     loop {
         match yard.cut_off(name) {

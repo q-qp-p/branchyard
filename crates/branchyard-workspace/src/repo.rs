@@ -408,7 +408,9 @@ impl Repository {
             return Ok(());
         }
         let dir = canonical_new_dir(dir)?;
-        let holds = |w: &git::WorktreeEntry| w.branch.as_deref() == Some(name.ref_name().as_str());
+        let holds = |w: &crate::worktree_list::WorktreeEntry| {
+            w.branch.as_deref() == Some(name.ref_name().as_str())
+        };
         let worktrees = git::worktrees(&self.root)?;
         if worktrees.iter().any(|w| w.path != dir && holds(w)) {
             return Ok(());
