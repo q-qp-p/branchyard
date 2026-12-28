@@ -266,7 +266,8 @@ pub struct Scored {
     /// The one ranked on.
     pub score: f64,
     /// Whether it can be picked: its turn completed, its code candidate or
-    /// contracted deliverable is valid, and its check did not fail.
+    /// contracted deliverable is valid, and its check did not fail; or a
+    /// limit stopped it and its code candidate passed its check.
     pub eligible: bool,
     pub reason: String,
 }
@@ -307,8 +308,14 @@ fn ineligible(attempt: &Attempt) -> Option<String> {
         if !matches!(
             attempt.status,
             BranchStatus::Ready | BranchStatus::Merged { .. }
-        ) {
-            return Some("its last turn did not complete with changes".into());
+        ) && passed_at_limit(attempt).is_none()
+        {
+            return Some(match &attempt.status {
+                BranchStatus::BudgetExceeded { limit } => {
+                    format!("stopped at its {limit} limit with no passing check")
+                }
+                _ => "its last turn did not complete with changes".into(),
+            });
         }
     }
     match &attempt.check {
@@ -318,6 +325,21 @@ fn ineligible(attempt: &Attempt) -> Option<String> {
         AttemptCheck::Failed { .. } => Some("its check failed".into()),
         AttemptCheck::TimedOut { .. } => Some("its check timed out".into()),
         AttemptCheck::Error { message } => Some(format!("its check could not run: {message}")),
+        _ => None,
+    }
+}
+
+/// The limit that stopped a code attempt whose candidate then passed its
+/// check. The check ran on the exact candidate, so where the turn stopped
+/// does not undo it; that the attempt had finished is not known, though,
+/// so it is scored on the check alone.
+fn passed_at_limit(attempt: &Attempt) -> Option<&str> {
+    match (&attempt.status, &attempt.check) {
+        (BranchStatus::BudgetExceeded { limit }, AttemptCheck::Passed)
+            if attempt.candidate.is_some() && !attempt.is_deliverable() =>
+        {
+            Some(limit)
+        }
         _ => None,
     }
 }
@@ -342,11 +364,13 @@ fn better_when_lower(value: Option<f64>, values: &[f64]) -> f64 {
 /// and time (faster up to 10), each relative to the other eligible
 /// candidates. A valid deliverable gets 80 for structure plus cost/time,
 /// without rewarding answer length or claiming semantic accuracy.
-/// An ineligible candidate scores 0.
+/// An attempt stopped at a limit whose candidate passed its check scores the
+/// check's 60 and nothing else: its diff may be small because it is
+/// unfinished. An ineligible candidate scores 0.
 pub fn deterministic_scores(attempts: &[Attempt]) -> Vec<(f64, String)> {
     let eligible: Vec<&Attempt> = attempts
         .iter()
-        .filter(|a| ineligible(a).is_none())
+        .filter(|a| ineligible(a).is_none() && passed_at_limit(a).is_none())
         .collect();
     let lines: Vec<f64> = eligible
         .iter()
@@ -362,6 +386,10 @@ pub fn deterministic_scores(attempts: &[Attempt]) -> Vec<(f64, String)> {
         .map(|a| {
             if let Some(why) = ineligible(a) {
                 return (0.0, why);
+            }
+            if let Some(limit) = passed_at_limit(a) {
+                let why = format!("check passed; stopped at its {limit} limit, may be unfinished");
+                return (60.0, why);
             }
             let (check, said) = match a.check {
                 AttemptCheck::Passed | AttemptCheck::PassedAtMerge => (60.0, "check passed"),
@@ -545,7 +573,10 @@ pub(crate) fn judge(
                 )
             });
             let (score, reason) = match (&judged, eligible) {
-                (Some((s, r)), true) => (*s, r.clone()),
+                (Some((s, r)), true) => match passed_at_limit(&attempt) {
+                    Some(limit) => (*s, format!("{r} (stopped at its {limit} limit)")),
+                    None => (*s, r.clone()),
+                },
                 (Some((s, r)), false) => (*s, format!("{r} (not pickable: {why})")),
                 (None, _) if required_failure => {
                     (0.0, "required judge did not return a valid verdict".into())
@@ -573,6 +604,10 @@ pub(crate) fn judge(
         None => scored.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
+                .then_with(|| {
+                    let cut = |s: &Scored| passed_at_limit(&s.attempt).is_some();
+                    cut(a).cmp(&cut(b))
+                })
                 .then(a.attempt.turns.cmp(&b.attempt.turns))
                 .then(a.attempt.branch.cmp(&b.attempt.branch))
         }),
@@ -676,6 +711,42 @@ mod tests {
         assert_eq!(scores[1].0, 60.0 + 0.0 + 0.0 + 10.0);
         assert_eq!(scores[2], (0.0, "its check failed".into()));
         assert_eq!(scores[3].0, 40.0 + 20.0 + 5.0 + 10.0);
+    }
+
+    #[test]
+    fn an_attempt_stopped_at_a_limit_is_pickable_only_on_a_passed_check() {
+        let cut = |name: &str, check, lines| {
+            let mut a = attempt(name, check, lines, Some(0.1));
+            a.status = BranchStatus::BudgetExceeded {
+                limit: "max_duration".into(),
+            };
+            a
+        };
+        // One line, cheapest: what is unfinished gains nothing by it, and
+        // does not move the finished attempts' relative scores.
+        let finished = [
+            attempt("a", AttemptCheck::Passed, 10, Some(1.0)),
+            attempt("b", AttemptCheck::Passed, 30, Some(2.0)),
+        ];
+        let alone = deterministic_scores(&finished);
+        let mut all = finished.to_vec();
+        all.push(cut("c", AttemptCheck::Passed, 1));
+        let scores = deterministic_scores(&all);
+        assert_eq!(scores[..2], alone[..]);
+        assert_eq!(scores[2].0, 60.0);
+        assert!(scores[2].1.contains("max_duration"), "{}", scores[2].1);
+        for check in [
+            AttemptCheck::None,
+            AttemptCheck::NotRun,
+            AttemptCheck::Failed {
+                output_tail: "x".into(),
+            },
+        ] {
+            assert!(ineligible(&cut("d", check, 1)).is_some());
+        }
+        let mut empty = cut("e", AttemptCheck::Passed, 1);
+        empty.candidate = None;
+        assert!(ineligible(&empty).is_some());
     }
 
     #[test]
