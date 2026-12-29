@@ -8,7 +8,7 @@ Flags on `by run`, `by fan`, `by send`:
 - `--permissions read-only`: reads and searches only. `edit-worktree` also writes the worktree; `--yes` grants everything.
 - `--model-gateway claude-sonnet-*`: routes model calls through Branchyard, which meters each call and refuses the next past the limit.
 
-Delegating explorer: `by run "<question>" --delegate 1 --helpers codex,gemini-cli --budget-usd 3`. Children run only on those harnesses, one level deep; each child's `--budget-usd` must fit in what its parent has left, and a live child holds its whole limit until it settles. A parent's limit bounds its whole tree.
+Delegating explorer: `by run "<question>" --delegate 1 --helpers antigravity,codex --budget-usd 3`. Children run only on those harnesses, one level deep; each child's `--budget-usd` must fit in what its parent has left, and a live child holds its whole limit until it settles. A parent's limit bounds its whole tree.
 
 Many items: `by map "<prompt {{item}}>" --items F --concurrency 4 --total-usd 5 --budget-usd 0.3`. `--total-usd` stops starting items; `--budget-usd` caps each.
 

@@ -89,7 +89,11 @@
 //! it, a wake is echoed like any prompt. `FAKE_ACP_LAND=<file>` does the
 //! same for a turn the engine sends a child to make its work land (it
 //! contains `<branchyard-land>`): a test scripts how the child reconciles
-//! or fixes its work.
+//! or fixes its work. `FAKE_ACP_SPLIT_PLAN`, `FAKE_ACP_SPLIT_REPLAN`,
+//! `FAKE_ACP_SPLIT_FINISH` and `FAKE_ACP_COMBINE` do it for the turns
+//! `by split` and `by combine` send (`<branchyard-split-plan>`,
+//! `<branchyard-split-replan>`, `<branchyard-split-finish>`,
+//! `<branchyard-combine>`).
 //!
 //! With `FAKE_ACP_REPLAY=before` or `FAKE_ACP_REPLAY=after` it does not
 //! advertise `session/resume`, so a resume loads the session, and a
@@ -340,6 +344,19 @@ fn main() {
                 let scripted = [
                     ("<branchyard-wake>", "FAKE_ACP_WAKE", "wake"),
                     ("<branchyard-land>", "FAKE_ACP_LAND", "land"),
+                    // Before the plan, whose prompt it repeats.
+                    (
+                        "<branchyard-split-replan>",
+                        "FAKE_ACP_SPLIT_REPLAN",
+                        "replan",
+                    ),
+                    ("<branchyard-split-plan>", "FAKE_ACP_SPLIT_PLAN", "plan"),
+                    (
+                        "<branchyard-split-finish>",
+                        "FAKE_ACP_SPLIT_FINISH",
+                        "finish",
+                    ),
+                    ("<branchyard-combine>", "FAKE_ACP_COMBINE", "combine"),
                 ]
                 .into_iter()
                 .find_map(|(tag, var, what)| {

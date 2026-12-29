@@ -50,6 +50,8 @@ mod services;
 mod setup;
 #[path = "setup_cmd.rs"]
 mod setup_cmd;
+#[path = "split.rs"]
+mod split;
 #[path = "stacks.rs"]
 mod stacks;
 #[path = "sync.rs"]

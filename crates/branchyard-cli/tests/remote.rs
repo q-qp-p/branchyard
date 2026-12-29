@@ -2485,6 +2485,12 @@ fn compare_works_remotely_and_local_only_commands_say_so() {
             text(&refused.stderr)
         );
     }
+    for args in [&["split", "x", "--yes"][..], &["combine", "one", "two"]] {
+        let refused = server.by(&dir.0, args);
+        assert!(!refused.status.success(), "{args:?}");
+        let said = text(&refused.stderr);
+        assert!(said.contains("runs on this machine only"), "{said}");
+    }
 }
 
 #[test]

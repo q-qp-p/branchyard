@@ -33,9 +33,9 @@
       "max_depth": 2,
       "max_children": 2,
       "harnesses": [
+        "antigravity",
         "claude-code",
-        "codex",
-        "gemini-cli"
+        "codex"
       ]
     }
   },
@@ -61,7 +61,7 @@
         "instances": 1
       },
       "tester": {
-        "harness": "gemini-cli",
+        "harness": "antigravity",
         "budget": {
           "max_usd": 1.0,
           "max_turns": 6,
@@ -90,7 +90,7 @@
           "tokenizer"
         ],
         "provision": {
-          "instructions": "# Rig parser: seat tokenizer\n\nYou fill seat `tokenizer` in the Branchyard rig `parser`. Your role: Port the tokenizer to the new API; have its tests written by your tester.\n\nYou delegate only by seat, and only to these seats. Spawn a child with `by spawn --seat SEAT \"<task>\"` (Python: `branchyard.spawn(task, seat=SEAT)`; MCP: the spawn tool's `seat`). The seat sets the child's harness, budget, check and instructions; you may give it less budget, not more. Integrate a finished child with `by integrate <child>`.\n\n- `tester` (gemini-cli, $1.00 each, 6 turns): Write tests for the tokenizer your parent is porting; do not change the tokenizer.\n\n## From guidance/team.md\n\n# Team norms\n\n- Keep each change small enough to review in one sitting.\n- Run the tests that cover what you touched before you finish.\n- Say what you did not do, and why, in your last message.\n\n## From guidance/build.md\n\n# Changing code\n\n- You need not commit: Branchyard snapshots your worktree when your turn ends.\n- Keep the public API of the parser crate unchanged unless your task says otherwise.\n"
+          "instructions": "# Rig parser: seat tokenizer\n\nYou fill seat `tokenizer` in the Branchyard rig `parser`. Your role: Port the tokenizer to the new API; have its tests written by your tester.\n\nYou delegate only by seat, and only to these seats. Spawn a child with `by spawn --seat SEAT \"<task>\"` (Python: `branchyard.spawn(task, seat=SEAT)`; MCP: the spawn tool's `seat`). The seat sets the child's harness, budget, check and instructions; you may give it less budget, not more. Integrate a finished child with `by integrate <child>`.\n\n- `tester` (antigravity, $1.00 each, 6 turns): Write tests for the tokenizer your parent is porting; do not change the tokenizer.\n\n## From guidance/team.md\n\n# Team norms\n\n- Keep each change small enough to review in one sitting.\n- Run the tests that cover what you touched before you finish.\n- Say what you did not do, and why, in your last message.\n\n## From guidance/build.md\n\n# Changing code\n\n- You need not commit: Branchyard snapshots your worktree when your turn ends.\n- Keep the public API of the parser crate unchanged unless your task says otherwise.\n"
         },
         "delegates_to": [
           "tester"

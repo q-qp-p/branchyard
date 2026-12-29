@@ -786,7 +786,7 @@ pub struct Delegation {
     )]
     delegate: Option<u32>,
     /// The harnesses or profiles the delegating harness may start as children, such as
-    /// codex,gemini-cli; without it, only its own. Needs --delegate
+    /// antigravity,codex; without it, only its own. Needs --delegate
     #[arg(long, value_name = "ID,ID,...", value_parser = helper_list, requires = "delegate")]
     helpers: Option<List>,
     /// Allow the harness's own by commands that act as its branch (spawn, inspect, send,
@@ -1586,6 +1586,107 @@ impl Flags for MapFlags {
             perms: self.perms,
             launch: self.launch,
             preflight: Preflight::default(),
+            delegation: Delegation::default(),
+            provision: self.provision,
+            plan_goal: PlanGoal::default(),
+            result: ResultFlags::default(),
+            deny: Vec::new(),
+        }
+        .check()
+    }
+}
+
+/// `by split`'s actions besides starting one.
+#[derive(Subcommand, Clone, Debug, PartialEq)]
+pub enum SplitAction {
+    /// Go on with a split: start a plan you kept, or finish one that was cut off
+    Resume {
+        /// The split's name
+        name: String,
+        /// Start the planned pieces without asking
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+/// `by split`'s run: the task, who shares it, and the branches' options.
+#[derive(Args, Clone, Debug, PartialEq)]
+pub struct SplitArgs {
+    /// The task to split; quote it
+    #[arg(required = true, value_parser = non_blank)]
+    pub prompt: Option<String>,
+    /// The harnesses that do the pieces, in turn, such as antigravity,codex (default: the
+    /// lead's own)
+    #[arg(long, value_name = "ID,ID,...", value_parser = helper_list)]
+    pub helpers: Option<List>,
+    /// Plan at most N pieces (default 4)
+    #[arg(long = "pieces", value_name = "N", value_parser = clap::value_parser!(u32).range(1..=16))]
+    pub max_pieces: Option<u32>,
+    /// A piece you already have in mind; the lead works out its files (repeatable)
+    #[arg(long = "piece", value_name = "TEXT", value_parser = non_blank)]
+    pub pieces_given: Vec<String>,
+    #[command(flatten)]
+    pub task: Checked<LeadFlags>,
+}
+
+/// `by combine`: the attempts, and the new branch's options.
+#[derive(Args, Clone, Debug, PartialEq)]
+pub struct CombineArgs {
+    /// A `by fan`'s name, or the branches to combine
+    #[arg(required = true, value_name = "FAN|BRANCH")]
+    pub targets: Vec<String>,
+    /// What you want from the combination, such as whose design to keep
+    #[arg(long, value_name = "TEXT", value_parser = non_blank)]
+    pub note: Option<String>,
+    /// Print JSON (activity goes to standard error)
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub task: Checked<LeadFlags>,
+}
+
+/// The branch options of `by split` and `by combine`: `run`'s, without what
+/// they decide themselves (delegation, a plan, a goal, a result).
+#[derive(Args, Clone, Debug, Default, PartialEq)]
+pub struct LeadFlags {
+    /// The harness or profile that leads: it plans a split's pieces and finishes the joined
+    /// work, or combines the attempts (default: claude-code)
+    #[arg(long, value_name = "ID")]
+    harness: Option<String>,
+    /// The new branch's name, which a split's pieces' names start with (default: from the task,
+    /// or from the attempts' names)
+    #[arg(short, long)]
+    name: Option<String>,
+    /// Base revision of a split (default: HEAD); a combination starts where its attempts did
+    #[arg(short, long, value_name = "REV")]
+    base: Option<String>,
+    #[command(flatten)]
+    limits: Limits,
+    #[command(flatten)]
+    perms: Perms,
+    #[command(flatten)]
+    launch: Launch,
+    #[command(flatten)]
+    preflight: Preflight,
+    #[command(flatten)]
+    provision: Provision,
+}
+
+impl Flags for LeadFlags {
+    type Output = TaskArgs;
+    fn check(self) -> Result<TaskArgs, String> {
+        RunFlags {
+            auto_resume: 0,
+            harness: self.harness,
+            route: RouteFlags::default(),
+            issue: None,
+            pr: None,
+            name: self.name,
+            base: self.base,
+            limits: self.limits,
+            perms: self.perms,
+            launch: self.launch,
+            preflight: self.preflight,
             delegation: Delegation::default(),
             provision: self.provision,
             plan_goal: PlanGoal::default(),

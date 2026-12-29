@@ -372,19 +372,24 @@ pub struct JudgeArgs {
     pub json: bool,
 }
 
+/// The attempts `targets` name: a fan's branches, or the branches given.
+pub fn attempts_named(yard: &Yard, targets: &[String]) -> Vec<String> {
+    match targets {
+        [one] => match yard.fan_branches(one) {
+            Ok(fan) if !fan.is_empty() => fan,
+            _ => vec![one.clone()],
+        },
+        many => many.to_vec(),
+    }
+}
+
 /// `by judge <fan|branches...>`.
 pub fn judge(env: &Env, target: &Target, args: &JudgeArgs, fleet: Option<&Fleet>) -> Outcome {
     if let Target::Remote(_) = target {
         return Err(local_only());
     }
     let yard = open()?;
-    let names = match args.targets.as_slice() {
-        [one] => match yard.fan_branches(one) {
-            Ok(fan) if !fan.is_empty() => fan,
-            _ => vec![one.clone()],
-        },
-        many => many.to_vec(),
-    };
+    let names = attempts_named(&yard, &args.targets);
     let spec = args.harness.as_ref().map(|harness| JudgeSpec {
         harness: harness.clone(),
         model: None,

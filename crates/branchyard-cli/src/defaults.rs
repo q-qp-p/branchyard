@@ -139,6 +139,19 @@ pub fn apply(
         Command::Map {
             action: None, map, ..
         } => apply_task(&config, &mut map.task, Scope::NewBranch)?,
+        // One harness leads each of these; the [fleet] does not route it.
+        Command::Split {
+            action: None,
+            split,
+            ..
+        } => {
+            apply_task(&config, &mut split.task, Scope::NewBranch)?;
+            split.task.implied_auto = false;
+        }
+        Command::Combine(combine) => {
+            apply_task(&config, &mut combine.task, Scope::NewBranch)?;
+            combine.task.implied_auto = false;
+        }
         Command::Fan {
             task, harnesses, ..
         } => {

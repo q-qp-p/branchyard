@@ -255,7 +255,7 @@ class Walkthrough(unittest.TestCase):
                 timeout=RUN_TIMEOUT,
             )
             self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertRegex(run.stdout, r"health-gemini-cli +ready .* failed ")
+            self.assertRegex(run.stdout, r"health-antigravity +ready .* failed ")
             self.assertRegex(run.stdout, r"health-qwen-code +ready .* passed ")
             self.assertIn("nothing was merged", run.stdout)
             self.assertIn("The failing candidate left main unchanged.", run.stdout)

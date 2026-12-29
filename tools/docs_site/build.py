@@ -409,8 +409,8 @@ def page_html(
 LANDING_LINKS = {
     "start_href": ("getting-started.md", ""),
     "demo_href": ("getting-started.md", "compare-two-patches-without-a-model"),
-    "delegate_href": ("delegation.md", ""),
-    "proof_href": ("dogfood/round5/README.md", ""),
+    "delegate_href": ("split.md", ""),
+    "proof_href": ("dogfood/round8/README.md", "split"),
     "compete_href": ("checkpoints.md", "compare-attempts"),
     "concepts_href": ("concepts.md", ""),
     "resume_href": ("durability.md", "recovery"),
@@ -456,7 +456,7 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
     return (
         head(
             "Branchyard: split a job across your agents, or let them compete",
-            "Run Claude Code, Codex, Gemini CLI and other coding agents on your project, all at once. "
+            "Run Claude Code, Codex, Antigravity and other coding agents on your project, all at once. "
             "Give each agent a piece, or give them all the same job and choose the best answer.",
             "",
         )
