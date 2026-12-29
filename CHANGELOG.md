@@ -2,14 +2,25 @@
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-29
+
+This release makes long and unattended work survive crashes, full disks and power cuts, and gives agents a warning before their time runs out.
+
+**New**
+
+- `--auto-resume N` with `--remote` on `by run`, `by fan`, `by send` and `by fork` (`auto_resume` on their requests) has another worker go on with the operation when the one running it dies, at most N times. A fan keeps the branches that had ended, and a send is submitted again only when the turn cut off is its own. Without it the operation ends `interrupted`, as before. [What it does for each](https://github.com/vamsiramakrishnan/branchyard/blob/v0.11.0/docs/server.md#automatic-resume), and what stays with a person: maps, plan decisions and a lead's children.
+- Tell the agent when its `--max-minutes` limit is near, so it can finish what it has instead of being cut off mid-edit. The notice comes a fifth of the limit before the end, at most 10 minutes, for limits of 5 minutes or more, on harnesses that take input during a turn.
+- `by judge` can pick an attempt that was stopped at a limit when its check passed on its candidate. It used to score 0 whatever its check said. It ranks on the check alone, so an unfinished patch gains nothing by being small. The router now credits its harness for the pick instead of recording a failure.
 - The website has a new front page and a new look on every page. It opens with what you can do: split a job across your agents, or let them compete and choose the best answer. Each step has its own Copy button, and the page works on a phone and in dark mode. Its documentation list opens the four entries that are files of the repository, such as Contributing, on GitHub; those links led nowhere.
+
+**Fixed**
+
 - The server keeps a connection open when a small request body arrives after its head. It could answer first and close the connection without saying so, and the client's next request then failed with "Remote end closed connection without response".
 - `by send --retry` runs the prompt that was cut off. After a crash early in a second or later turn it ran the branch's first prompt again.
 - A branch whose engine stopped while its worktree was being made can be retried. It ended `failed`, and neither `--retry` nor a new prompt could start it; only `by rm` helped. A checkout cut short is made again instead of being taken for work that deletes files.
 - A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.
 - A branch keeps its budget, result contract, plan and goal when its engine stops right after creating it, so a retry runs under them.
 - One `by/*` worktree without a recorded base no longer fails the turns of every other branch.
-- `--auto-resume N` with `--remote` on `by run`, `by fan`, `by send` and `by fork` (`auto_resume` on their requests) has another worker go on with the operation when the one running it dies, at most N times. A fan keeps the branches that had ended, and a send is submitted again only when the turn cut off is its own. Without it the operation ends `interrupted`, as before. [What it does for each](docs/server.md#automatic-resume), and what stays with a person: maps, plan decisions and a lead's children.
 - A crash while a plan is approved, rejected or sent back no longer loses the decision or leaves it half made. The decision, its log entry and the turn it starts are written together, and of two decisions on one plan the second is refused.
 - An engine that read a branch just before another merged it or ran a turn on it no longer writes its old copy back over that.
 - After a power cut a branch's commits, its worktree and the branch it was merged to are all there. git left them to the operating system, so a merge could leave `main` empty. Files of a worktree that had not reached the disk are written again.
@@ -22,10 +33,8 @@
 - Hide the whole password of a URL in `by doctor`, `by setup` and error messages when the password holds a `/` or a `://`.
 - List worktrees when one of them, made outside Branchyard, is at a path that is not UTF-8. Listing the branches' workspaces, and merging into a branch, used to fail.
 - Read RFC 3339 times as documented: an offset without its colon (`+0530`), a decimal comma and the last instant before 1970 are errors. `4.35m` and other fractional durations are no longer a millisecond short.
-- Tell the agent when its `--max-minutes` limit is near, so it can finish what it has instead of being cut off mid-edit. The notice comes a fifth of the limit before the end, at most 10 minutes, for limits of 5 minutes or more, on harnesses that take input during a turn.
-- `by judge` can pick an attempt that was stopped at a limit when its check passed on its candidate. It used to score 0 whatever its check said. It ranks on the check alone, so an unfinished patch gains nothing by being small. The router now credits its harness for the pick instead of recording a failure.
 
-Hermetic: the fake ACP agent on local worktrees. Not done: a run with a real harness, so whether models use the notice well is not measured.
+Evidence: tests with a fake agent, on Linux and macOS. We also killed `by` in the middle of real Claude Code and Gemini CLI turns, and the server in the middle of a Claude Code turn, on 28 December 2026; [the record](https://github.com/vamsiramakrishnan/branchyard/blob/v0.11.0/docs/dogfood/round7/README.md) says what recovered. Not done: measuring whether real agents make good use of the time-limit warning, and a real power cut.
 
 ## 0.10.0 - 2026-12-18
 
