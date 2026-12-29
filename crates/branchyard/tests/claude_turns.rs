@@ -528,13 +528,13 @@ exit 0"#;
 
 /// A background task ends, and the turn's answer comes with no cycle on
 /// its notification after, as when round 5's `compete` meta stopped its
-/// `by wait`: then `wait` more seconds of quiet.
-fn ended_with_no_follow_up(wait: u32) -> String {
+/// `by wait`. The task ends when the shell command `ends` returns.
+fn ended_with_no_follow_up(ends: &str) -> String {
     format!(
         r#"echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"w1","task_type":"local_bash","description":"by wait"}}]}}'
 echo '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"I will be woken."}}]}}}}'
 {result}
-sleep {wait}
+{ends}
 echo '{{"type":"system","subtype":"task_notification","task_id":"w1","status":"completed"}}'
 echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}'
 {QUIET}"#,
@@ -552,7 +552,7 @@ fn a_hold_with_no_follow_up_ends_after_the_grace() {
         budget: Budget::default()
             .hold_cap(Duration::from_secs(30))
             .follow_up_grace(Duration::from_secs(1)),
-        ..stand_in(&f, &ended_with_no_follow_up(0))
+        ..stand_in(&f, &ended_with_no_follow_up(":"))
     };
     let started = Instant::now();
     let branch = f
@@ -570,20 +570,12 @@ fn a_hold_with_no_follow_up_ends_after_the_grace() {
     assert_cut_kept_the_outcome(&events, "started no cycle");
 }
 
-/// A delegating branch whose children all settle while its turn is held,
-/// and whose hold is then cut, never saw them: it is woken with what they
-/// did, as if it had parked for them.
-#[test]
-fn a_cut_hold_wakes_a_branch_whose_children_settled_during_it() {
-    let f = Fixture::new();
-    let slow = format!(
-        "case \"$prompt\" in *SLOW*) sleep 1;; esac\n{}",
-        result(0.01)
-    );
+/// `meta`, a delegating branch, after a first turn, and its delegate.
+fn delegating_meta(f: &Fixture) -> (branchyard::Branch, branchyard::Delegate) {
     let first = TaskOptions {
         delegation: Some(Envelope::default()),
         delegation_server: Some(vec![fake_agent().display().to_string()]),
-        ..stand_in(&f, &slow)
+        ..stand_in(f, &kid_or(f, &result(0.01)))
     };
     let root = f
         .yard
@@ -593,6 +585,45 @@ fn a_cut_hold_wakes_a_branch_whose_children_settled_during_it() {
         .run()
         .unwrap();
     let delegate = root.delegate(first).unwrap();
+    (root, delegate)
+}
+
+/// A shell command that returns once the test makes the file `name`
+/// ([`open`]), or after a minute, so a failed test leaves nothing running.
+fn gate(f: &Fixture, name: &str) -> String {
+    let path = f.dir.join(name);
+    format!(
+        "until [ -e '{}' ] || [ $((waited+=1)) -gt 1200 ]; do sleep 0.05; done",
+        path.display()
+    )
+}
+
+fn open(f: &Fixture, name: &str) {
+    std::fs::write(f.dir.join(name), "").unwrap();
+}
+
+/// The turn script `turn`, except on the kid's prompt: its turn ends once
+/// the gate `kid` opens.
+fn kid_or(f: &Fixture, turn: &str) -> String {
+    format!(
+        "case \"$prompt\" in *SLOW*) {}\n{}\n;; *)\n{turn}\n;; esac",
+        gate(f, "kid"),
+        result(0.01)
+    )
+}
+
+/// The options of `meta`'s turn `turn`, held with a one-second grace for
+/// a follow-up.
+fn held_turn(f: &Fixture, turn: &str) -> TaskOptions {
+    TaskOptions {
+        delegation: Some(Envelope::default()),
+        delegation_server: Some(vec![fake_agent().display().to_string()]),
+        budget: Budget::default().follow_up_grace(Duration::from_secs(1)),
+        ..stand_in(f, &kid_or(f, turn))
+    }
+}
+
+fn spawn_slow_kid(delegate: &branchyard::Delegate) {
     delegate
         .spawn(Spawn {
             prompt: "SLOW".into(),
@@ -600,13 +631,48 @@ fn a_cut_hold_wakes_a_branch_whose_children_settled_during_it() {
             ..Spawn::default()
         })
         .unwrap();
-    let held = TaskOptions {
-        delegation: Some(Envelope::default()),
-        delegation_server: Some(vec![fake_agent().display().to_string()]),
-        budget: Budget::default().follow_up_grace(Duration::from_secs(1)),
-        ..stand_in(&f, &ended_with_no_follow_up(3))
-    };
-    root.send("wait for kid", held).unwrap();
+}
+
+/// Run `meta`'s turn `held` and have the kid settle during its hold,
+/// however slow the machine: once the turn is held, `begin` runs and the
+/// kid may end; once the kid has settled, `settled` runs and the task the
+/// turn is held for (the gate `task`) ends.
+fn kid_settles_in_the_hold(
+    f: &Fixture,
+    root: branchyard::Branch,
+    held: TaskOptions,
+    begin: impl FnOnce(),
+    settled: impl FnOnce(),
+) {
+    std::thread::scope(|s| {
+        let turn = s.spawn(move || root.send("wait for kid", held).unwrap());
+        wait::until("meta's turn to be held after its answer", || {
+            let events = f.yard.branch("meta").unwrap().events().unwrap();
+            events
+                .iter()
+                .any(|e| matches!(&e.activity,
+                    Activity::Harness(branchyard::Event::Warning { message }) if message.contains("the turn is held open")))
+                .then_some(())
+        });
+        begin();
+        open(f, "kid");
+        wait::until("kid to settle during meta's hold", || {
+            let info = f.yard.branch("kid").unwrap().info().clone();
+            matches!(info.status, BranchStatus::Ready | BranchStatus::NoChanges).then_some(())
+        });
+        assert_eq!(
+            f.yard.branch("meta").unwrap().info().status,
+            BranchStatus::Running
+        );
+        settled();
+        open(f, "task");
+        turn.join().unwrap();
+    });
+}
+
+/// `meta`'s automatic turn has run and its events say it was woken for the
+/// kid its answer did not see.
+fn assert_woken_for_kid(f: &Fixture) {
     wait::until("meta's wake to settle", || {
         let info = f.yard.branch("meta").unwrap().info().clone();
         (info.turns == 3
@@ -624,106 +690,36 @@ fn a_cut_hold_wakes_a_branch_whose_children_settled_during_it() {
     );
 }
 
+/// A delegating branch whose children all settle while its turn is held,
+/// and whose hold is then cut, never saw them: it is woken with what they
+/// did, as if it had parked for them.
+#[test]
+fn a_cut_hold_wakes_a_branch_whose_children_settled_during_it() {
+    let f = Fixture::new();
+    let (root, delegate) = delegating_meta(&f);
+    spawn_slow_kid(&delegate);
+    let held = held_turn(&f, &ended_with_no_follow_up(&gate(&f, "task")));
+    kid_settles_in_the_hold(&f, root, held, || {}, || {});
+    assert_woken_for_kid(&f);
+}
+
 /// A child the held turn dealt with during the hold (here discarded once
 /// it settled) is not news: the cut hold does not wake its parent for it.
 #[test]
 fn a_cut_hold_does_not_wake_for_children_dealt_with_during_it() {
     let f = Fixture::new();
-    let slow = format!(
-        "case \"$prompt\" in *SLOW*) sleep 1;; esac\n{}",
-        result(0.01)
-    );
-    let first = TaskOptions {
-        delegation: Some(Envelope::default()),
-        delegation_server: Some(vec![fake_agent().display().to_string()]),
-        ..stand_in(&f, &slow)
-    };
-    let root = f
-        .yard
-        .task("say hi")
-        .options(first.clone())
-        .name("meta")
-        .run()
-        .unwrap();
-    let delegate = root.delegate(first).unwrap();
-    delegate
-        .spawn(Spawn {
-            prompt: "SLOW".into(),
-            name: Some("kid".into()),
-            ..Spawn::default()
-        })
-        .unwrap();
-    let held = TaskOptions {
-        delegation: Some(Envelope::default()),
-        delegation_server: Some(vec![fake_agent().display().to_string()]),
-        budget: Budget::default().follow_up_grace(Duration::from_secs(1)),
-        ..stand_in(&f, &ended_with_no_follow_up(4))
-    };
-    std::thread::scope(|s| {
-        let turn = s.spawn(|| root.send("wait for kid", held).unwrap());
-        wait::until("kid to settle during meta's hold", || {
-            let info = f.yard.branch("kid").unwrap().info().clone();
-            matches!(info.status, BranchStatus::Ready | BranchStatus::NoChanges).then_some(())
-        });
-        assert_eq!(
-            f.yard.branch("meta").unwrap().info().status,
-            BranchStatus::Running
-        );
+    let (root, delegate) = delegating_meta(&f);
+    spawn_slow_kid(&delegate);
+    let held = held_turn(&f, &ended_with_no_follow_up(&gate(&f, "task")));
+    let discard = || {
         delegate.discard("kid", Some("seen")).unwrap();
-        turn.join().unwrap();
-    });
+    };
+    kid_settles_in_the_hold(&f, root, held, || {}, discard);
     let info = f.yard.branch("meta").unwrap().info().clone();
     assert_eq!(info.turns, 2);
     assert_ne!(info.status, BranchStatus::WaitingOnChildren);
     let events = f.yard.branch("meta").unwrap().events().unwrap();
-    assert!(
-        !events.iter().any(|e| matches!(&e.activity,
-            Activity::Delegation { outcome, .. } if outcome.contains("which its answer did not see"))),
-        "{events:?}"
-    );
-}
-
-/// `meta`, a delegating branch, after a first turn, and its delegate.
-fn delegating_meta(f: &Fixture) -> (branchyard::Branch, branchyard::Delegate) {
-    let slow = format!(
-        "case \"$prompt\" in *SLOW*) sleep 1;; esac\n{}",
-        result(0.01)
-    );
-    let first = TaskOptions {
-        delegation: Some(Envelope::default()),
-        delegation_server: Some(vec![fake_agent().display().to_string()]),
-        ..stand_in(f, &slow)
-    };
-    let root = f
-        .yard
-        .task("say hi")
-        .options(first.clone())
-        .name("meta")
-        .run()
-        .unwrap();
-    let delegate = root.delegate(first).unwrap();
-    (root, delegate)
-}
-
-/// The options of `meta`'s turn `turn`, held with a one-second grace for
-/// a follow-up.
-fn held_turn(f: &Fixture, turn: &str) -> TaskOptions {
-    TaskOptions {
-        delegation: Some(Envelope::default()),
-        delegation_server: Some(vec![fake_agent().display().to_string()]),
-        budget: Budget::default().follow_up_grace(Duration::from_secs(1)),
-        ..stand_in(f, turn)
-    }
-}
-
-fn spawn_slow_kid(delegate: &branchyard::Delegate) {
-    delegate
-        .spawn(Spawn {
-            prompt: "SLOW".into(),
-            name: Some("kid".into()),
-            ..Spawn::default()
-        })
-        .unwrap();
+    assert!(!woken_unseen(&events), "{events:?}");
 }
 
 fn woken_unseen(events: &[RecordedEvent]) -> bool {
@@ -741,41 +737,9 @@ fn woken_unseen(events: &[RecordedEvent]) -> bool {
 fn a_cut_hold_wakes_for_a_child_spawned_during_it() {
     let f = Fixture::new();
     let (root, delegate) = delegating_meta(&f);
-    // The kid, spawned while the held turn runs, runs its script too.
-    let turn = format!(
-        "case \"$prompt\" in *SLOW*) sleep 1\n{}\n;; *)\n{}\n;; esac",
-        result(0.01),
-        ended_with_no_follow_up(4)
-    );
-    let held = held_turn(&f, &turn);
-    std::thread::scope(|s| {
-        let turn = s.spawn(|| root.send("spawn kid", held).unwrap());
-        wait::until("meta's turn to be held after its answer", || {
-            let events = f.yard.branch("meta").unwrap().events().unwrap();
-            events
-                .iter()
-                .any(|e| matches!(&e.activity,
-                    Activity::Harness(branchyard::Event::Warning { message }) if message.contains("the turn is held open")))
-                .then_some(())
-        });
-        spawn_slow_kid(&delegate);
-        turn.join().unwrap();
-    });
-    wait::until("meta's wake to settle", || {
-        let info = f.yard.branch("meta").unwrap().info().clone();
-        (info.turns == 3
-            && !matches!(
-                info.status,
-                BranchStatus::Running | BranchStatus::WaitingOnChildren
-            ))
-        .then_some(())
-    });
-    let events = f.yard.branch("meta").unwrap().events().unwrap();
-    assert!(
-        events.iter().any(|e| matches!(&e.activity,
-            Activity::Delegation { outcome, .. } if outcome.contains("kid settled, which its answer did not see"))),
-        "{events:?}"
-    );
+    let held = held_turn(&f, &ended_with_no_follow_up(&gate(&f, "task")));
+    kid_settles_in_the_hold(&f, root, held, || spawn_slow_kid(&delegate), || {});
+    assert_woken_for_kid(&f);
 }
 
 /// A child that settled before a cycle the held turn ran on a task's
@@ -791,7 +755,7 @@ fn a_cut_hold_does_not_wake_for_children_settled_before_a_held_cycle() {
         r#"echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"w1","task_type":"local_bash","description":"by wait"}},{{"task_id":"w2","task_type":"local_bash","description":"by check"}}]}}'
 echo '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"I will be woken."}}]}}}}'
 {first}
-sleep 3
+{task}
 echo '{{"type":"system","subtype":"task_notification","task_id":"w1","status":"completed"}}'
 echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[{{"task_id":"w2","task_type":"local_bash","description":"by check"}}]}}'
 echo '{{"type":"user","uuid":"n1","message":{{"role":"user","content":"<task-notification><task-id>w1</task-id></task-notification>"}}}}'
@@ -804,9 +768,10 @@ echo '{{"type":"system","subtype":"background_tasks_changed","tasks":[]}}'
 {QUIET}"#,
         first = result(0.01),
         second = answering(result(0.01)),
+        task = gate(&f, "task"),
     );
     let held = held_turn(&f, &turn);
-    root.send("wait for kid", held).unwrap();
+    kid_settles_in_the_hold(&f, root, held, || {}, || {});
     let info = f.yard.branch("meta").unwrap().info().clone();
     assert_eq!(info.turns, 2);
     assert_ne!(info.status, BranchStatus::WaitingOnChildren);
