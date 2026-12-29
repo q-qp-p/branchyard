@@ -73,3 +73,12 @@ The Linux runtime uses the registry `msb_krun_vmm` dependency supplied by the pi
 ## Brand lettering
 
 The wordmarks and sharing card in [assets/brand](assets/brand/README.md) contain outlined DejaVu Sans lettering. The [DejaVu font notice](assets/brand/LICENSE-DejaVu.txt) accompanies those assets. The Branchyard mark itself is original artwork under the repository's Apache-2.0 license.
+
+## Website fonts
+
+The documentation site serves two fonts from [tools/docs_site/fonts](tools/docs_site/fonts), both under the SIL Open Font License 1.1 and unmodified from the npm packages named here (Latin subset, WOFF2):
+
+- Schibsted Grotesk, from `@fontsource-variable/schibsted-grotesk` 6.0.1. [Notice](tools/docs_site/fonts/LICENSE-Schibsted-Grotesk.txt).
+- Commit Mono, from `@fontsource/commit-mono` 6.0.1. [Notice](tools/docs_site/fonts/LICENSE-Commit-Mono.txt).
+
+They are part of the website only. No binary or package contains them.

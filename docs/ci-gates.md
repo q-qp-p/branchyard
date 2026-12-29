@@ -228,10 +228,12 @@ What ran, live on one shared 4-core machine on 28 December 2026: each target for
 
 `tools/docs_site/build.py` turns `docs/` into a static site. The Markdown stays the source. GitHub renders it as before, and the site renders the same files.
 
-- The shelves and tables of [docs/README.md](README.md) are the sidebar and the landing page. A page joins the site's navigation when it joins the index. There is no second list.
+- The shelves and tables of [docs/README.md](README.md) are the sidebar and the documentation list at the foot of the landing page. A page joins the site's navigation when it joins the index. There is no second list.
 - A link to another page becomes a link to its HTML, anchor included. Heading ids use the slug `tools/check_docs.py` checks, so one anchor works in both places.
 - A link to a file outside `docs/` goes to that file on GitHub. An image is copied into the site.
-- Search runs in the browser over `search.json`: each page's title, summary and the first 400 characters of each section. Nothing loads from another host.
+- Search runs in the browser over `search.json`: each page's title, summary and the first 400 characters of each section. Nothing loads from another host: the two fonts are in `tools/docs_site/fonts/` with their licenses.
+- `tools/docs_site/home.html` is the landing page. It says two things first: split a job across agents, or let them compete and choose the best answer. Write it for the person who uses Branchyard, in active voice, with no internal terms. The green track that runs down the page is the mark; it splits where the agents split and joins where their work comes back.
+- `tests/test_docs_site.py` holds the landing page to the repository: every link reaches a page and its heading, every command and flag is in [the CLI reference](cli-reference.md), every agent named has a driver in [Compatibility](compatibility.md), and no Copy button holds more than one `by` command, so a pasted block cannot merge a change nobody has looked at.
 
 Build it with `python3 tools/docs_site/build.py` and open `target/docs-site/index.html`. `--check` builds to a temporary directory and fails on a dead link; the `fast` job runs it as the `docs_site` step, and `tests/test_docs_site.py` covers the rendering. The one dependency, markdown-it-py, is hash-pinned in `tools/docs_site/requirements.lock`.
 

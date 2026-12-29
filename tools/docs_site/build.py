@@ -16,8 +16,8 @@ becomes a link to that file on GitHub; an image is copied into the site. Heading
 slug tools/check_docs.py checks, so `page.md#a-heading` works on GitHub and on the site alike.
 
 Rendering uses markdown-it-py (CommonMark, with tables and strikethrough). Nothing else outside
-the standard library. The output has no external requests: system fonts, inline icons, one
-stylesheet and one script.
+the standard library. The output has no external requests: the fonts in fonts/ (SIL Open Font
+License, notices beside them), inline icons, one stylesheet and one script.
 """
 
 from __future__ import annotations
@@ -405,15 +405,35 @@ def page_html(
     )
 
 
+# Where the landing page's links lead: a placeholder of home.html, a page of docs/ and its heading.
+LANDING_LINKS = {
+    "start_href": ("getting-started.md", ""),
+    "demo_href": ("getting-started.md", "compare-two-patches-without-a-model"),
+    "delegate_href": ("delegation.md", ""),
+    "proof_href": ("dogfood/round5/README.md", ""),
+    "compete_href": ("checkpoints.md", "compare-attempts"),
+    "concepts_href": ("concepts.md", ""),
+    "resume_href": ("durability.md", "recovery"),
+    "modes_href": ("modes.md", ""),
+    "share_href": ("storage.md", "scratch-areas"),
+    "server_href": ("server.md", ""),
+    "cloud_href": ("cloud-execution.md", ""),
+    "agents_href": ("compatibility.md", ""),
+    "models_href": ("model-gateway.md", "connect-a-repository"),
+    "compute_href": ("sandboxplex.md", ""),
+}
+
+
+def landing_link(page: str, heading: str, titles: dict[PurePosixPath, str]) -> str:
+    """A landing-page link, or the documentation list when this checkout has no such page."""
+    target = out_path(PurePosixPath("docs", page))
+    if target not in titles:
+        return "#docs"
+    return relative(target, PurePosixPath("index.html")) + (f"#{heading}" if heading else "")
+
+
 def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: dict[PurePosixPath, str]) -> str:
     here = PurePosixPath("index.html")
-    start = links.get("getting-started.md")
-    start_href = relative(start, here) if start else "#shelves"
-    delegate = links.get("delegation.md")
-    modes = links.get("modes.md")
-    server = links.get("server.md")
-    models = links.get("model-gateway.md")
-    compute = links.get("sandboxplex.md")
     cards = []
     for shelf in shelves:
         rows = []
@@ -424,36 +444,28 @@ def landing_html(shelves: list[Shelf], links: dict[str, PurePosixPath], titles: 
                 f'<li><a href="{href}"><span class="t">{html.escape(entry.title)}</span>'
                 f'<span class="a">{html.escape(_strip_md(entry.answer))}</span></a></li>'
             )
-        intro = f'<p class="shelf-intro">{html.escape(shelf.intro)}</p>' if shelf.intro else ""
-        ident = slug(shelf.title)
+        intro = f'<span class="shelf-intro">{html.escape(_strip_md(shelf.intro))}</span>' if shelf.intro else ""
         cards.append(
-            f'<section class="shelf-card" id="{ident}"><h2>{html.escape(shelf.title)}</h2>{intro}'
-            f"<ul>{''.join(rows)}</ul></section>"
+            f'<details class="shelf-card" id="{slug(shelf.title)}">'
+            f"<summary><b>{html.escape(shelf.title)}</b>{intro}</summary><ul>{''.join(rows)}</ul></details>"
         )
-    shot = "_files/assets/screenshots/console-board"
-    install = (
-        f"curl -fsSL {REPO_URL}/releases/latest/download/install.sh | sh -s -- --no-setup\n"
-        'export PATH="$HOME/.local/bin:$PATH"\n'
-        "by --version"
+    installer = f"{REPO_URL}/releases/latest/download/install.sh".replace("/", "/<wbr>")
+    install = f"curl -fsSL {installer} | sh -s -- --no-setup\n" + html.escape(
+        'export PATH="$HOME/.local/bin:$PATH"\nby --version'
     )
     return (
         head(
-            "Branchyard documentation",
-            "Delegate tasks, compare fixes and check the combined code. Run locally, in a sandbox or on a server.",
+            "Branchyard: split a job across your agents, or let them compete",
+            "Run Claude Code, Codex, Gemini CLI and other coding agents on your project, all at once. "
+            "Give each agent a piece, or give them all the same job and choose the best answer.",
             "",
         )
         + '<body class="home">\n'
         + topbar("", menu=False)
         + template("home.html").substitute(
-            start_href=start_href,
-            demo_href=start_href + "#compare-two-patches-without-a-model" if start else "#shelves",
-            delegate_href=relative(delegate, here) if delegate else "#shelves",
-            modes_href=relative(modes, here) if modes else "#shelves",
-            server_href=relative(server, here) if server else "#shelves",
-            models_href=relative(models, here) + "#connect-a-repository" if models else "#shelves",
-            compute_href=relative(compute, here) if compute else "#shelves",
-            install=html.escape(install),
-            shot=shot,
+            {name: landing_link(page, heading, titles) for name, (page, heading) in LANDING_LINKS.items()},
+            install=install,
+            shot="_files/assets/screenshots/console-board",
             cards="".join(cards),
             repo=REPO_URL,
         )
@@ -521,6 +533,7 @@ def build(root: Path, out: Path) -> list[str]:
     (out / ".nojekyll").write_text("")
     for name in ("site.css", "site.js"):
         shutil.copyfile(HERE / name, out / name)
+    shutil.copytree(HERE / "fonts", out / "fonts")
     for image in images:
         src = root / image
         if src.exists():
