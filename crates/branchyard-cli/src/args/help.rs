@@ -70,6 +70,7 @@ pub(crate) const GENERAL_AFTER_HELP: &str = "\
 Examples:
   by run \"fix the flaky test\" --check \"cargo test\" --yes
   by fan \"speed up the parser\" --harness claude-code,codex
+  by split \"add CSV export\" --helpers antigravity,codex --check \"npm test\"
   by ls && by diff fix-the-flaky-test && by merge fix-the-flaky-test
   by --remote https://ci.example:8421 --token-file ~/.by-token ls
 
@@ -101,7 +102,7 @@ allows them; --ask is refused. See docs/surfaces.md.";
 
 pub(crate) const FAN_EXAMPLES: &str = "\
 Examples:
-  by fan \"speed up the parser\" --harness claude-code,codex,gemini-cli --check \"cargo test\"
+  by fan \"speed up the parser\" --harness claude-code,codex,antigravity --check \"cargo test\"
   by fan \"fix the parser crash\" --auto --attempts 3 --judge
   by ls
 
@@ -123,6 +124,31 @@ Each item runs on its own branch, <map>-<item id>. With --schema, each branch
 must end its reply with JSON matching the schema; an invalid answer gets one
 follow-up turn. Running the same command again (or by map resume) skips the
 items done. See docs/map.md.";
+
+pub(crate) const SPLIT_EXAMPLES: &str = "\
+Examples:
+  by split \"add CSV export to invoices\" --helpers antigravity,codex --check \"npm test\"
+  by split \"move the API to v2\" --pieces 6 --yes
+  by split \"add CSV export\" --piece \"the export service\" --piece \"the button\"
+  by split resume add-csv-export-to-invoices
+
+The lead (--harness) reads the code and plans the pieces. You see the plan
+before anything starts. Each piece gets its own branch, its own files and the
+next helper in the list. Branchyard joins the pieces in the lead's branch,
+runs --check on the joined result, and has the lead fix what fails. You get
+one branch to diff and merge. by split resume goes on after a crash or a
+closed laptop. Local mode only. See docs/split.md.";
+
+pub(crate) const COMBINE_EXAMPLES: &str = "\
+Examples:
+  by combine speed-up-the-parser                # a fan's branches
+  by combine a b c --harness claude-code --check \"cargo test\"
+  by combine speed-up-the-parser --note \"keep the public API of a\" --yes
+
+One agent reads every attempt's diff and check, and builds the best answer on
+a new branch, <fan>-combined. The attempts stay as they are. Without --check,
+the check the attempts share runs on the result. Local mode only. See
+docs/fleet.md.";
 
 pub(crate) const JUDGE_EXAMPLES: &str = "\
 Examples:
@@ -682,7 +708,7 @@ See docs/registry.md.";
 
 pub(crate) const IMAGES_EXAMPLES: &str = "\
 Examples:
-  by images build --harness codex --harness gemini-cli --tag ghcr.io/me/tc:1 --push
+  by images build --harness codex --harness antigravity --tag ghcr.io/me/tc:1 --push
   by images build --provider container --allow-unpinned --harness claude-code
   by images list
   by images show ghcr.io/me/tc:1
@@ -778,7 +804,7 @@ pub const FRONT: &[(&str, &[&str])] = &[
     (
         "Work",
         &[
-            "run", "fan", "send", "steer", "wait", "cancel", "merge", "pr",
+            "run", "fan", "split", "combine", "send", "steer", "wait", "cancel", "merge", "pr",
         ],
     ),
     ("Look", &["status", "ls", "show", "diff", "log", "watch"]),

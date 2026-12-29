@@ -32,7 +32,7 @@ Every routed branch has a kind: `bugfix`, `feature`, `refactor`, `review`, `rese
 candidates = [
   { harness = "claude-code", model = "large", effort = "high" },
   { harness = "codex", effort = "medium" },
-  { harness = "gemini-cli" },
+  { harness = "antigravity" },
 ]
 attempts = 2            # by fan --auto starts two; by run starts one
 budget_usd = 3          # per attempt; a failover chain shares it
@@ -79,12 +79,12 @@ With no `[fleet]` in either file, `by run --auto`, `by fan --auto`, `by map --au
 - **Left out**, each listed as the router lists an excluded candidate: a harness installed but logged out (with its login detail), one whose login cannot be told, one off `PATH` or at its limit, and one with no profile.
 
 ```text
-by: routed as bugfix (classifier: fix) by the inventory default (no [fleet]): candidates codex, gemini-cli; seed 1834...
-by:   gemini-cli — sampled success rate 0.62 (no recorded bugfix outcomes)
+by: routed as bugfix (classifier: fix) by the inventory default (no [fleet]): candidates codex, antigravity; seed 1834...
+by:   antigravity — sampled success rate 0.62 (no recorded bugfix outcomes)
 by:   not claude-code: claude-code is likely logged out (no ~/.claude/.credentials.json and no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN or CLAUDE_CODE_OAUTH_TOKEN); run `by harnesses login claude-code`, or set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
 ```
 
-The route records the entry `inventory` (no `[fleet.<kind>]` can have that name), so `by log` says `routed bugfix (classifier) by the inventory default to gemini-cli: ...` and `by fleet route --json` has `"entry": "inventory"`, with the harnesses left out among `excluded`. Nothing logged in is an error listing each installed harness and why, and nothing is created. A sandboxed task (`--sandbox`, a substrate, a recipe) runs its image's harnesses, which this machine's inventory does not describe, so with `--auto` it needs a `[fleet]`.
+The route records the entry `inventory` (no `[fleet.<kind>]` can have that name), so `by log` says `routed bugfix (classifier) by the inventory default to antigravity: ...` and `by fleet route --json` has `"entry": "inventory"`, with the harnesses left out among `excluded`. Nothing logged in is an error listing each installed harness and why, and nothing is created. A sandboxed task (`--sandbox`, a substrate, a recipe) runs its image's harnesses, which this machine's inventory does not describe, so with `--auto` it needs a `[fleet]`.
 
 The configuration stays authoritative: any `[fleet]` turns the inventory default off, even one without an entry for the task's kind (that is the usual "no `[fleet.<kind>]` and no `[fleet.default]`" error). `by init project` offers to write the default it would use now as an explicit `[fleet.default]`, so it stops moving with the logins ([setup](setup.md#routing-and-the-gateway-from-what-is-present)); it is off by default, because a `[fleet]` also routes `by run` without `--harness`.
 
@@ -95,7 +95,7 @@ A new top-level branch is routed when `by run` or `by fan` is given `--auto`, or
 ```text
 by: routed as bugfix (classifier: fix, flaky) by [fleet.default], seed 1834...
 by:   codex effort=medium — sampled success rate 0.81 (6 recorded bugfix outcomes, 4.5 successes)
-by:   not gemini-cli: gemini-cli is not installed: gemini was not found on PATH
+by:   not antigravity: antigravity is not installed: agy was not found on PATH
 ```
 
 The router (`branchyard::fleet::plan`) works per kind and candidate (harness, model, effort):
@@ -195,6 +195,20 @@ The ranking is the judge's when its verdict was used, else by deterministic scor
 `--pick` merges the pick through the same code as `by compare --pick` (its check on the exact merge result, compare-and-swap of the target), and `--discard-others` removes the rest after a confirmation or with `--yes`. `by fan --judge` judges the fan's attempts when they finish and prints the table and the pick, without merging.
 
 The judge is pluggable: `Judge` is a trait (`name`, `verdict(yard, prompt, candidates) -> text`); `HarnessJudge` (or `branchyard::harness_judge(spec, options)`) is the harness implementation, and SDK callers may pass their own.
+
+## Combine attempts
+
+Sometimes no attempt is best at everything: one has the design you want and another has the tests. `by combine` builds one answer from all of them.
+
+```sh
+by combine speed-up-the-parser --note "keep the design of the Codex attempt" --check "cargo test"
+```
+
+Give it a fan's name or two or more branches. Branchyard runs each attempt's check. Then one agent (`--harness`, or your default) reads every attempt's diff and check result, and builds the best answer on a new branch, `<fan>-combined`. Your check runs on that branch, and the agent gets up to two turns to fix what fails. Without `--check`, Branchyard uses the check the attempts share.
+
+The attempts keep their branches. Look at the answer with `by diff speed-up-the-parser-combined` and merge it with `by merge`. The attempts must start from the same commit, and at least two must have changed something. A fan of [deliverables](delegation.md), which has answers and no code, cannot be combined. Local mode only.
+
+Status, 29 December 2026: hermetic, with a fake agent (`crates/branchyard/tests/split.rs`, `crates/branchyard-cli/tests/split.rs`), and run live the same day on a two-agent fan of Claude Code 2.1.358 and Antigravity 1.6.5 ([record](dogfood/round8/README.md#combine)). Not done: more than two attempts with real agents.
 
 ## Failover
 

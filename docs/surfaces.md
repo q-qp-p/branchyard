@@ -1343,5 +1343,12 @@ Shared skills (`Source::Aiplex`, `aiplex:<name>`), `[skills]` fail-closed trust 
 | `by doctor` `host.path` check | `by` on `PATH` was checked only on installed hook rows | adds `host.path` warning when `by` is missing from `PATH` with an `export PATH=...` fix ([doctor](doctor.md)) |
 | Release publishing (`branchyard.rb.in`, `release-extras.yml`, `publish-homebrew.yml`, `publish-pypi.yml`) | manual tap updates and no PyPI workflow; `release-extras.yml` had no `actions/attest` step | Homebrew formula adds `livecheck` (`github_latest`), tests all three binaries' `--version` and adds `caveats`; `release-extras.yml` attests `SHA256SUMS`, `install.sh` and Python SDK wheel/sdist when publishing; `publish-homebrew.yml` updates `vamsiramakrishnan/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is configured; `publish-pypi.yml` publishes to PyPI via OIDC when `vars.PUBLISH_PYPI == 'true'` or dispatched ([distribution](distribution.md#homebrew-and-pypi)) |
 
+## Added with split and combine
 
-
+| Surface | Before | Now |
+| --- | --- | --- |
+| `by split TASK [--helpers ID,...] [--pieces N] [--piece TEXT]... [-n NAME] [-b REV] [--harness ID] [run's limits, permissions, launch and provisioning flags] [--json]` | none | plans the task into pieces, shows the plan, asks, runs each piece on its own branch, joins them, runs the check and has the lead fix what fails; exit 1 when the result is not ready. Local only ([split](split.md)) |
+| `by split resume NAME [--yes] [--json]` | none | starts a plan that was kept, or carries on a split that was cut off, with the options it started with |
+| `by combine FAN\|BRANCH... [--note TEXT] [--harness ID] [-n NAME] [run's limits, permissions, launch and provisioning flags] [--json]` | none | runs each attempt's check, then builds one answer from them on `<fan>-combined`; the attempts stay. Local only ([fleet](fleet.md#combine-attempts)) |
+| `Yard::plan_split`, `Yard::run_split`, `Yard::split`, `Yard::split_name`, `Yard::combine` | none | the same from Rust: `SplitSpec`, `SplitPlan`, `SplitPiece`, `SplitReport`, `SplitPieceReport`, `CombineReport` |
+| `.branchyard/splits/<name>/split.json` | none | the split's plan, options and progress |

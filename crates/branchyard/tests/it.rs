@@ -66,6 +66,8 @@ mod review_bounds;
 mod sandboxed_delegation;
 #[path = "snapshots.rs"]
 mod snapshots;
+#[path = "split.rs"]
+mod split;
 #[path = "startup.rs"]
 mod startup;
 #[path = "storage.rs"]

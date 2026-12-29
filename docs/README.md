@@ -44,6 +44,7 @@ Task-focused guides for daily workflows.
 | [Delegation](delegation.md) | Let an agent spawn and coordinate child branches via `by`, Python, Rust, or MCP within bounded budgets, paths, and permissions. |
 | [Messaging](messaging.md) | The one layer every harness-to-harness message goes through: envelope, addresses, kind registry, pipeline and delivery classes; what is built and what is designed. |
 | [Rigs](rigs.md) | Define a multi-agent team layout in TOML, validate it with `by rig check`, and run it with `by rig run`. |
+| [Split a task](split.md) | Divide one task among several agents with `by split`, check the plan first, and get one joined, checked change back. |
 | [Wide map](map.md) | Run a prompt across a list of inputs in parallel (`by map`), validate each branch's output against a JSON schema, and collect results into a table. |
 | [Triggers and schedules](triggers.md) | Start tasks on cron schedules, intervals, or signed webhooks from GitHub, Slack, and Linear with deduplication and failure circuit-breakers. |
 | [Connectors](connectors.md) | Give branches scoped access to GitHub, Slack, and internal APIs through a local connector gateway without exposing raw credentials. |
@@ -165,6 +166,7 @@ Archived plans and dogfooding records.
 | [Dogfood round 6](dogfood/round6/README.md) | Record of dogfooding round 6 (1 November 2026): building sandboxed HTML output previews across Claude Code, Codex, Antigravity, and GLM via `by fan` and `by run`, plus [feature 2](dogfood/round6/feature2-office-viewer.md). |
 | [Dogfood round 6, feature 2](dogfood/round6/feature2-office-viewer.md) | Record of five real harnesses building the Office document viewer via `by fan` and `by run`, including judge scores and test results. |
 | [Dogfood round 7](dogfood/round7/README.md) | Record of real harnesses under crashes (28 December 2026): Claude Code and Gemini CLI with `by` killed mid-turn and retried, a plan's approval cut off, and a server killed mid-turn with `--auto-resume`. |
+| [Dogfood round 8](dogfood/round8/README.md) | Record of `by split` and `by combine` with real agents (29 December 2026): Claude Code and Antigravity, a split killed and resumed, and a fan combined into one answer. |
 | [Dogfood round 5](dogfood/round5/README.md) | Delegation battery results and notes from dogfooding round 5 ([checks](dogfood/round5/checks.md), [progress](dogfood/round5/progress.md)). |
 | [Dogfood round 4](dogfood/round4/README.md) | Delegation battery results and notes from dogfooding round 4 ([checks](dogfood/round4/checks.md), [progress](dogfood/round4/progress.md)). |
 

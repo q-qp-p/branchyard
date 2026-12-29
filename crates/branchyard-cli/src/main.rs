@@ -91,6 +91,7 @@ mod services_cmd;
 mod setup_cmd;
 mod setup_io;
 mod skills_cmd;
+mod split_cmd;
 mod ssh_remote;
 mod stack;
 mod startup_cmd;
@@ -490,6 +491,12 @@ fn dispatch(env: &Env, target: &Target, command: Command) -> commands::Outcome {
             }
             map_cmd::main(env, target, action.as_ref(), &map, json)
         }
+        Command::Split {
+            json,
+            action,
+            split,
+        } => split_cmd::main(env, target, action.as_ref(), &split, json),
+        Command::Combine(args) => split_cmd::combine(env, target, &args),
         Command::Handoff(args) => commands::handoff(target, &args),
         Command::Judge {
             targets,

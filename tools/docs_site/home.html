@@ -4,7 +4,7 @@
   <svg class="track" viewBox="0 0 24 400" preserveAspectRatio="none" aria-hidden="true"><path class="by" d="M12 0V400"/></svg>
   <div class="hero-text">
   <h1>Split a job across your agents. Or let them compete.</h1>
-  <p class="lede">Branchyard runs Claude Code, Codex, Gemini CLI and other coding agents on your project, all at once.
+  <p class="lede">Branchyard runs Claude Code, Codex, Antigravity and other coding agents on your project, all at once.
   Give each agent a piece, or give them all the same job and choose the best answer.
   Run them on your laptop or in the cloud.</p>
   <div class="cta">
@@ -18,13 +18,13 @@
   <section class="bay" aria-labelledby="see-split">
     <h2 id="see-split">Split</h2>
     <p class="job"><b>Your job</b> Add CSV export</p>
-    <svg class="rail" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path class="by" d="M200 0V12"/><path class="codex" d="M200 12H116L100 26V40"/><path class="gemini" d="M200 12H284L300 26V40"/></svg>
+    <svg class="rail" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path class="by" d="M200 0V12"/><path class="codex" d="M200 12H116L100 26V40"/><path class="antigravity" d="M200 12H284L300 26V40"/></svg>
     <ul class="agents">
       <li class="codex"><b class="name">Codex</b><span class="does">Builds the endpoint</span><code>src/export.rs</code><i aria-hidden="true"></i></li>
-      <li class="gemini"><b class="name">Gemini CLI</b><span class="does">Adds the button</span><code>src/button.tsx</code><i aria-hidden="true"></i></li>
+      <li class="antigravity"><b class="name">Antigravity</b><span class="does">Adds the button</span><code>src/button.tsx</code><i aria-hidden="true"></i></li>
     </ul>
-    <svg class="rail" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path class="codex" d="M100 0V14L116 28H200"/><path class="gemini" d="M300 0V14L284 28H200"/><path class="by" d="M200 28V40"/></svg>
-    <p class="lead-agent claude"><b>Claude Code</b> leads. It splits the job, reviews both pieces and joins them.</p>
+    <svg class="rail" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path class="codex" d="M100 0V14L116 28H200"/><path class="antigravity" d="M300 0V14L284 28H200"/><path class="by" d="M200 28V40"/></svg>
+    <p class="lead-agent claude"><b>Claude Code</b> leads. It plans the pieces. You say go. It finishes the joined work.</p>
     <p class="result"><b>You get one change</b> <code>csv-export</code></p>
   </section>
 
@@ -43,18 +43,20 @@
 </div>
 
 <section class="stop" id="split">
-  <svg class="track" viewBox="0 0 24 400" preserveAspectRatio="none" aria-hidden="true"><path class="by" d="M12 0V60M12 340V400"/><path class="codex" d="M12 60L3 84V316L12 340"/><path class="gemini" d="M12 60L21 84V316L12 340"/></svg>
+  <svg class="track" viewBox="0 0 24 400" preserveAspectRatio="none" aria-hidden="true"><path class="by" d="M12 0V60M12 340V400"/><path class="codex" d="M12 60L3 84V316L12 340"/><path class="antigravity" d="M12 60L21 84V316L12 340"/></svg>
   <div class="say">
     <h2>Split a job</h2>
-    <p>Tell a lead agent what you want. It gives each piece to another agent, sets each one a budget,
-    and brings their work back to you as one change.</p>
+    <p>Say what you want. One agent reads your code, plans the pieces and shows you the plan. You say go.
+    Each piece goes to a different agent, all at the same time. Branchyard joins their work, runs your tests
+    and hands you one change.</p>
+    <p>Close the laptop in the middle? Run <code>by split resume csv-export</code> and carry on.</p>
     <p class="proof">We tested this with real Claude Code agents. In the final run they passed all 12 of our delegation tests.
     <a href="$proof_href">See the runs</a></p>
     <p><a class="more" href="$delegate_href">How to split a job</a></p>
   </div>
   <div class="do">
-    <div class="code"><div class="code-head"><span class="lang">1. Split the job</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>by run "Add CSV export: the endpoint and the download button. Then review both together." \
-  <span class="nb">--name</span> csv-export <span class="nb">--delegate</span> <span class="nb">--helpers</span> codex,gemini-cli \
+    <div class="code"><div class="code-head"><span class="lang">1. Split the job</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>by split "Add CSV export: the endpoint and the download button" \
+  <span class="nb">--name</span> csv-export <span class="nb">--helpers</span> codex,antigravity \
   <span class="nb">--budget-usd</span> 3 <span class="nb">--check</span> "cargo test" <span class="nb">--ask</span></code></pre></div>
     <div class="code"><div class="code-head"><span class="lang">2. Look at the change</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>by diff csv-export</code></pre></div>
     <div class="code"><div class="code-head"><span class="lang">3. Merge it</span><button type="button" class="copy" data-copy>Copy</button></div><pre><code>by merge csv-export</code></pre></div>
@@ -68,6 +70,7 @@
     <p>Give two or more agents the same job. They work at the same time, each on its own copy.
     Branchyard runs your tests on every answer and shows you the results side by side.
     You choose one and merge it.</p>
+    <p>Like parts of each? Run <code>by combine dates</code> and get one answer built from the best of all of them.</p>
     <p><a class="more" href="$compete_href">How to compare agents</a></p>
   </div>
   <div class="do">
@@ -95,14 +98,14 @@
     <p>Your laptop crashes in the middle of a job. Branchyard keeps the files the agent wrote.
     You run <code>by send csv-export --retry</code> and the agent carries on.</p>
     <p><a class="more" href="$resume_href">How Branchyard recovers</a></p></div>
-    <svg viewBox="0 0 340 150" role="img" aria-label="An agent’s work stops at a crash and continues from the same files when you retry."><path class="gemini" d="M8 84H140"/><path class="crash" d="M140 60V108"/><path class="kept" d="M140 84H206"/><path class="gemini" d="M206 84H332"/><circle class="gemini-dot" cx="206" cy="84" r="7"/><text x="140" y="46" text-anchor="middle">Crash</text><text x="173" y="128" text-anchor="middle">Files stay</text><text x="206" y="66">You retry</text></svg>
+    <svg viewBox="0 0 340 150" role="img" aria-label="An agent’s work stops at a crash and continues from the same files when you retry."><path class="antigravity" d="M8 84H140"/><path class="crash" d="M140 60V108"/><path class="kept" d="M140 84H206"/><path class="antigravity" d="M206 84H332"/><circle class="antigravity-dot" cx="206" cy="84" r="7"/><text x="140" y="46" text-anchor="middle">Crash</text><text x="173" y="128" text-anchor="middle">Files stay</text><text x="206" y="66">You retry</text></svg>
   </div>
 
   <div class="way">
     <div><h3>Alone or together</h3>
     <p>Put each agent in its own container or virtual machine. Or let agents share files and send each other messages.</p>
     <p><a class="more" href="$modes_href">How to isolate agents</a> <a class="more" href="$share_href">How agents share files</a></p></div>
-    <svg viewBox="0 0 340 150" role="img" aria-label="Left: each agent works in its own box. Right: agents share one space and pass files and messages."><g class="boxes"><rect x="8" y="30" width="40" height="80"/><rect x="58" y="30" width="40" height="80"/><rect x="108" y="30" width="40" height="80"/><rect x="192" y="30" width="140" height="80"/></g><path class="claude" d="M28 44V96M216 44V96"/><path class="codex" d="M78 44V96M262 44V96"/><path class="gemini" d="M128 44V96M308 44V96"/><path class="by" d="M216 60H262M262 80H308"/><text x="8" y="138">Alone</text><text x="192" y="138">Together</text></svg>
+    <svg viewBox="0 0 340 150" role="img" aria-label="Left: each agent works in its own box. Right: agents share one space and pass files and messages."><g class="boxes"><rect x="8" y="30" width="40" height="80"/><rect x="58" y="30" width="40" height="80"/><rect x="108" y="30" width="40" height="80"/><rect x="192" y="30" width="140" height="80"/></g><path class="claude" d="M28 44V96M216 44V96"/><path class="codex" d="M78 44V96M262 44V96"/><path class="antigravity" d="M128 44V96M308 44V96"/><path class="by" d="M216 60H262M262 80H308"/><text x="8" y="138">Alone</text><text x="192" y="138">Together</text></svg>
   </div>
 
   <div class="way">
@@ -110,7 +113,7 @@
     <p>Start on your laptop. You need no server. Run long jobs on your own server, a cloud machine or Kubernetes,
     then close the laptop. The agents keep working, and you answer their questions from your phone.</p>
     <p><a class="more" href="$server_href">How to run a server</a> <a class="more" href="$cloud_href">How to run in the cloud</a></p></div>
-    <svg viewBox="0 0 340 150" role="img" aria-label="Agents work on your laptop, or on a server that keeps going while your laptop is closed."><g class="boxes"><path d="M20 34H116V94H20Z"/><path d="M8 106H128"/><rect x="180" y="18" width="152" height="88"/></g><path class="claude" d="M34 52H102M194 40H318"/><path class="codex" d="M34 76H102M194 62H318"/><path class="gemini" d="M194 84H318"/><text x="8" y="138">Your laptop</text><text x="180" y="138">Your server or cloud</text></svg>
+    <svg viewBox="0 0 340 150" role="img" aria-label="Agents work on your laptop, or on a server that keeps going while your laptop is closed."><g class="boxes"><path d="M20 34H116V94H20Z"/><path d="M8 106H128"/><rect x="180" y="18" width="152" height="88"/></g><path class="claude" d="M34 52H102M194 40H318"/><path class="codex" d="M34 76H102M194 62H318"/><path class="antigravity" d="M194 84H318"/><text x="8" y="138">Your laptop</text><text x="180" y="138">Your server or cloud</text></svg>
   </div>
 </section>
 
@@ -126,8 +129,8 @@
 <section class="who" aria-labelledby="your-agents">
   <h2 id="your-agents">Use the agents you already have</h2>
   <ul>
-    <li class="claude">Claude Code</li><li class="codex">Codex</li><li class="gemini">Gemini CLI</li><li>Antigravity</li><li>OpenCode</li><li>Pi</li>
-    <li>Goose</li><li>Cursor CLI</li><li>GitHub Copilot CLI</li><li>Amp</li><li>Qwen Code</li><li>Kimi CLI</li>
+    <li class="claude">Claude Code</li><li class="codex">Codex</li><li class="antigravity">Antigravity</li><li>OpenCode</li><li>Pi</li>
+    <li>Goose</li><li>Cursor CLI</li><li>GitHub Copilot CLI</li><li>Amp</li><li>Qwen Code</li><li>Kimi CLI</li><li>Gemini CLI</li>
   </ul>
   <p><a class="more" href="$agents_href">See what each agent supports</a></p>
 </section>

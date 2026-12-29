@@ -9,10 +9,11 @@ Keep your native plan, task graph, tools, and subagents. Branchyard coordinates
 work between harness sessions. You do not need to import your internal task
 graph or replace your current lead.
 
-- **Existing native lead:** when `BRANCHYARD_BRANCH` is unset, use operator
-  commands such as `by run`, `by fan`, and `by handoff` from the yard. They
-  create or coordinate coworkers without adopting or restarting your session.
-  Wait explicitly. Use `by explain BRANCH` for cost, refusals and next steps.
+- **Existing native lead:** when `BRANCHYARD_BRANCH` is unset, use, from the
+  yard, `by run`, `by fan`, `by handoff`, or
+  `by split "<task>" --check "<cmd>" --yes`, which plans, runs and joins
+  pieces. Your session goes on. Wait explicitly.
+  Use `by explain BRANCH` for cost, refusals and next steps.
 - **Managed lead:** when `BRANCHYARD_BRANCH` is set, `by` acts as that branch.
   It can create Branchyard children only within its envelope and budget, and
   acts on its own descendants. These limits count Branchyard branches, not

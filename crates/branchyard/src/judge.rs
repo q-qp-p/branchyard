@@ -495,7 +495,7 @@ pub fn prompt(task: &str, attempts: &[Attempt], diffs: &[String], rubric: Option
     text
 }
 
-fn truncated(diff: String) -> String {
+pub(crate) fn truncated(diff: String) -> String {
     let count = diff.chars().count();
     if count <= DIFF_MAX {
         return diff;

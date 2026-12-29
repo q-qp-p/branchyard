@@ -105,6 +105,7 @@ mod capabilities;
 mod capacity;
 mod changes;
 mod checkpoint;
+mod combine;
 mod compare;
 pub mod configure;
 #[cfg(test)]
@@ -187,6 +188,7 @@ pub mod services;
 pub mod skill_activity;
 pub mod skills;
 mod snapshots;
+mod split;
 mod spotlight;
 mod sqlite;
 pub mod stage;
@@ -268,6 +270,7 @@ pub use checkpoint::{
     asks, entries as checkpoint_entries, recorded as recorded_checkpoints, CheckpointEntry,
     Checkpoints, Rewound,
 };
+pub use combine::CombineReport;
 pub use compare::{attempt as compare_attempt, diff_files, mark_unique, Attempt, AttemptCheck};
 pub use contract::{ResultCapture, ResultContract, ResultPurpose};
 pub use delegation::{
@@ -366,6 +369,10 @@ pub use skills::{AiplexSet, AiplexSkill, BranchSkills, SkillGate, SkillSet, With
 pub use snapshots::{
     Placed, SandboxConsistency, SandboxEvent, SandboxKeep, SandboxOrigin, SandboxScope,
     SandboxSnapshot, SnapshotMethod, Transfer,
+};
+pub use split::{
+    SplitPiece, SplitPieceReport, SplitPlan, SplitReport, SplitSpec,
+    DEFAULT_PIECES as SPLIT_DEFAULT_PIECES, MAX_PIECES as SPLIT_MAX_PIECES,
 };
 pub use spotlight::{TryEntry, TryFile, TryState};
 use std::collections::{BTreeMap, HashMap};
@@ -1422,6 +1429,46 @@ impl Yard {
     /// Forget a map's record; its branches stay. Refused while it runs.
     pub fn remove_map(&self, name: &str) -> Result<(), Error> {
         map::remove(self, name)
+    }
+
+    /// Build one answer from the best parts of `attempts` at one task, on a
+    /// new branch from the commit they started from; `note` says what the
+    /// person wants from it. The attempts stay as they are. See
+    /// `docs/fleet.md#combining-attempts`.
+    pub fn combine(
+        &self,
+        attempts: &[String],
+        note: Option<&str>,
+        options: &TaskOptions,
+    ) -> Result<CombineReport, Error> {
+        combine::combine(self, attempts, note, options)
+    }
+
+    /// The name a split of `task` would take: `explicit`, or a free one
+    /// from the task's words. Refused when a split has it.
+    pub fn split_name(&self, explicit: Option<&str>, task: &str) -> Result<String, Error> {
+        split::name_for(self, explicit, task)
+    }
+
+    /// Plan a split: a lead branch reads the code, changes nothing, and
+    /// divides the task into pieces. Returns the split with its plan;
+    /// nothing has started yet. A split already planned is returned as it
+    /// is. See `docs/split.md`.
+    pub fn plan_split(&self, spec: SplitSpec, options: &TaskOptions) -> Result<SplitSpec, Error> {
+        split::plan(self, spec, options)
+    }
+
+    /// Do a planned split: each piece on its own branch at once, joined in
+    /// the lead's branch as they get ready, the check on the joined result,
+    /// and the lead's turns to finish what is not right. Run again after a
+    /// crash, it goes on from where it was.
+    pub fn run_split(&self, name: &str, options: &TaskOptions) -> Result<SplitReport, Error> {
+        split::run(self, name, options)
+    }
+
+    /// The recorded split named `name`.
+    pub fn split(&self, name: &str) -> Result<SplitSpec, Error> {
+        split::spec(self, name)
     }
 
     /// How this yard (and its clones) learns and uses repository

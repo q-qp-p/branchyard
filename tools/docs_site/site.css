@@ -33,7 +33,7 @@
   --code-bg: #f1f0eb;
   --focus: #2a62b8;
   --codex: #2558b8;
-  --gemini: #8a5a06;
+  --antigravity: #8a5a06;
   --claude: #b0451f;
   --shade: 28, 32, 30;
   --shadow-1: 0 1px 2px rgba(var(--shade), .06), 0 1px 1px rgba(var(--shade), .03);
@@ -68,7 +68,7 @@
     --code-bg: #18221d;
     --focus: #6f9ff0;
     --codex: #84aef7;
-    --gemini: #e0ab4e;
+    --antigravity: #e0ab4e;
     --claude: #f0906c;
     --shade: 0, 0, 0;
     --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
@@ -269,7 +269,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
 .home main svg path { stroke-width: 3; stroke-linejoin: miter; }
 .home svg .by { stroke: var(--green); }
 .home svg .codex { stroke: var(--codex); }
-.home svg .gemini { stroke: var(--gemini); }
+.home svg .antigravity { stroke: var(--antigravity); }
 .home svg .claude { stroke: var(--claude); }
 .track { width: 24px; height: 100%; min-height: 100%; overflow: visible; }
 .hero, .stop { display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 32px; }
@@ -307,7 +307,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
   background: var(--page); border: 1.5px solid var(--agent); border-top-width: 5px; line-height: 1.4;
 }
 .agents .codex, .who .codex { --agent: var(--codex); }
-.agents .gemini, .who .gemini { --agent: var(--gemini); }
+.agents .antigravity, .who .antigravity { --agent: var(--antigravity); }
 .agents .claude, .who .claude, .lead-agent.claude { --agent: var(--claude); }
 .agents .name { color: var(--agent); font-weight: 700; font-size: 1.08rem; }
 .agents code { background: none; border: 0; padding: 0; color: var(--ink-2); font-size: 14px; }
@@ -361,8 +361,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 55%, transparent)
 .way .gate { fill: var(--green); }
 .home main .boxes :is(rect, path) { fill: var(--raised); stroke: var(--ink-3); stroke-width: 1.5; }
 .home main svg .crash { stroke: var(--ink); stroke-width: 6; }
-.way svg .kept { stroke: var(--gemini); stroke-dasharray: 3 7; }
-.way .gemini-dot { fill: var(--gemini); }
+.way svg .kept { stroke: var(--antigravity); stroke-dasharray: 3 7; }
+.way .antigravity-dot { fill: var(--antigravity); }
 .note { color: var(--ink-2); font-size: 16px; }
 
 .shot { margin: 0; padding: 64px 0 72px; border-top: 1px solid var(--line); }

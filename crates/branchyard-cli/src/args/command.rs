@@ -45,6 +45,24 @@ pub enum Command {
         #[command(flatten)]
         task: Checked<FanFlags>,
     },
+    /// Split a task among several agents, and join their work into one change
+    ///
+    /// One agent plans the pieces, you say go, and each piece runs on its own branch at once.
+    #[command(
+        display_order = 101,
+        after_help = SPLIT_EXAMPLES,
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true
+    )]
+    Split {
+        /// Print JSON (activity goes to standard error)
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<SplitAction>,
+        #[command(flatten)]
+        split: SplitArgs,
+    },
     /// Run one prompt over a list of items, a branch for each
     ///
     /// Every item of the list gets its own branch, and the answers are collected.
@@ -349,6 +367,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Build one answer from the best parts of several attempts
+    ///
+    /// The attempts keep their branches; the answer gets its own.
+    #[command(display_order = 109, after_help = COMBINE_EXAMPLES)]
+    Combine(CombineArgs),
     /// Score attempts at one task, and propose or merge one
     ///
     /// Optionally with a judge harness.
@@ -1438,6 +1461,12 @@ impl Command {
             Command::Map {
                 action: None, map, ..
             } => &mut map.task,
+            Command::Split {
+                action: None,
+                split,
+                ..
+            } => &mut split.task,
+            Command::Combine(combine) => &mut combine.task,
             Command::Task(task) => match &mut task.action {
                 TaskAction::New(new) => &mut new.task,
                 TaskAction::Fork(fork) => &mut fork.flags,
@@ -1459,6 +1488,8 @@ impl Command {
             Command::Send { task, .. } => task,
             Command::Review { task, .. } => task,
             Command::Spawn { spawn, .. } => &spawn.task,
+            Command::Split { split, .. } => &split.task,
+            Command::Combine(combine) => &combine.task,
             Command::Task(task) => match &task.action {
                 TaskAction::New(new) => &new.task,
                 TaskAction::Fork(fork) => &fork.flags,

@@ -87,7 +87,7 @@ by run [OPTIONS] [PROMPT]
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -190,7 +190,7 @@ by fan [OPTIONS] [PROMPT]
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -358,6 +358,102 @@ by map rm [OPTIONS] <NAME>
 |---|---|
 | `<NAME>` | The map to forget |
 
+## `by split`
+
+Split a task among several agents, and join their work into one change
+
+One agent plans the pieces, you say go, and each piece runs on its own branch at once.
+
+```text
+by split [OPTIONS] <PROMPT>
+       by split <COMMAND>
+```
+
+| Option | What it does |
+|---|---|
+| `<PROMPT>` | The task to split; quote it |
+| `--helpers <ID,ID,...>` | The harnesses that do the pieces, in turn, such as antigravity,codex (default: the lead's own) |
+| `--pieces <N>` | Plan at most N pieces (default 4) |
+| `--piece <TEXT>` | A piece you already have in mind; the lead works out its files (repeatable) |
+| `--harness <ID>` | The harness or profile that leads: it plans a split's pieces and finishes the joined work, or combines the attempts (default: claude-code) |
+| `-n, --name <NAME>` | The new branch's name, which a split's pieces' names start with (default: from the task, or from the attempts' names) |
+| `-b, --base <REV>` | Base revision of a split (default: HEAD); a combination starts where its attempts did |
+| `--check <CMD>` | Command that must pass before the branch merges, such as "cargo test": split into words like a shell does, then run directly, not through a shell (use `sh -c "..."` for pipes) |
+| `--budget-usd <DOLLARS>` | Stop once the harness's own cost estimate, or on the model gateway its metered cost, exceeds this many dollars |
+| `--max-turns <N>` | Stop after N turns |
+| `--max-minutes <MINUTES>` | Interrupt the turn after this many minutes (or a duration such as 90s or 2h) |
+| `--stall-after <MINUTES>` | Mark the branch stalled after this many minutes with no harness activity (or 90s, 2h, ...) |
+| `--stall-action <ACTION>` | What a stall does (one of `notify`, `interrupt`) |
+| `-y, --yes` | Grant every tool permission request without asking; the harness may write files and run commands |
+| `--ask` | Ask on the terminal for each tool permission request |
+| `--permissions <PRESET>` | Answer tool permission requests by a named preset: read-only, edit-worktree, or full (as --yes); see docs/egress.md#permission-presets |
+| `--allow-unapproved-tools` | Let the harness's own permissions decide what its profile cannot keep from your policy: a profile that routes no tool permission requests to Branchyard (Antigravity's stream, Pi, Amp), or one that keeps the policy only in a home Branchyard prepares, run in yours; see docs/harness-integration.md#composing-with-a-harnesss-own-permissions |
+| `--guard <MODE>` | Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard cannot hold (required), or run unguarded with an advisory note (best-effort, the default); see docs/modes.md#the-file-guard |
+| `--isolated <BOOL>` | Private HOME, not a sandbox; the harness is then usually not logged in (one of `true`, `false`) |
+| `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
+| `--provider <PROVIDER>` | Where the harness runs: local, microsandbox, container, agent-sandbox, substrate or recipe:NAME (default: local, or the branch's own) |
+| `--pass-env <NAME,NAME,...>` | Variables to copy into the sandbox, such as API keys; nothing else is |
+| `--image <REF>` | OCI image with the harness installed; container and agent-sandbox require @sha256:DIGEST |
+| `--cpus <N>` | CPU limit for the sandbox |
+| `--memory <MIB>` | Sandbox memory in MiB |
+| `--live-branch` | Use the SDK's pause, live branching and full snapshots (unqualified; needs KVM) |
+| `--kube-context <CONTEXT>` | Existing operator-controlled kubeconfig context; requires --provider agent-sandbox |
+| `--kube-namespace <NAMESPACE>` | Operator-controlled Kubernetes namespace; requires --provider agent-sandbox |
+| `--sandbox-runtime <RUNTIME>` | Required runtime (default gvisor); runc only for container, microvm only for agent-sandbox (one of `gvisor`, `runc`, `microvm`) |
+| `--sandbox-network <NETWORK>` | Allocation-wide networking (default deny); Container unrestricted permits cloud metadata (one of `deny`, `unrestricted`) |
+| `--substrate-endpoint <URL>` | Agent Substrate Control API, https://HOST:PORT |
+| `--substrate-router <URL>` | Router base URL; requests identify the actor with its routing header |
+| `--substrate-template <NAME>` | Actor template that runs branchyard-bridge and the harness |
+| `--substrate-key <FILE>` | Bridge signing key from `branchyard-bridge keygen` |
+| `--substrate-api-token-file <FILE>` | File holding the Control bearer token, reread for every request |
+| `--substrate-server-name <NAME>` | Verified TLS service name for Control, including port-forwards |
+| `--substrate-egress <SUBSTRATE_EGRESS>` | Actor egress policy (default: deny); use --substrate-allow-host for an allowlist (one of `deny`, `unrestricted`) |
+| `--substrate-allow-host <HOST>` | DNS host the actor may reach; repeat for more hosts, *. matches one label |
+| `--substrate-atespace <NAME>` | Atespace for the actors (default: default) |
+| `--substrate-workdir <PATH>` | Where the worktree is copied in the actor (default: /workspace) |
+| `--substrate-home <PATH>` | The harness's HOME in the actor (default: /branchyard/home) |
+| `--substrate-ca <FILE>` | PEM authorities for the TLS Control API, and the router |
+| `--substrate-client-cert <FILE>` | PEM client certificate for the Control API, mutual TLS |
+| `--substrate-client-key <FILE>` | PEM key of --substrate-client-cert |
+| `--substrate-router-ca <FILE>` | PEM authorities for the TLS router, if not --substrate-ca |
+| `--substrate-insecure` | Allow http:// or ws:// to hosts other than loopback |
+| `--recipe-workdir <PATH>` | Where the worktree is copied on the machine (default: /tmp/branchyard/<branch>-<hash>/workspace) |
+| `--recipe-home <PATH>` | The harness's HOME on the machine (default: beside the workdir) |
+| `--keep-sandbox <WHAT>` | Between turns: destroy the sandbox (default) or pause it for the next turn |
+| `--sandbox-snapshots <N>` | Checkpoints that also keep a provider snapshot, with a kept sandbox (default 3) |
+| `--max-paused <N>` | Kept sandboxes of this provider in the repository before the least recently used is destroyed (default 4) |
+| `--max-kept-minutes <N>` | Minutes a kept sandbox may go unused before it is destroyed instead of resumed (default: never) |
+| `--require-label <LABEL>` | With --remote: only a worker carrying this label runs it (repeatable) |
+| `--env <ID>` | With --remote, on run and fan: run on the server's execution preset ID, which supplies the provider, secrets, worker labels and model (GET /v1/execution-presets) |
+| `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
+| `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
+| `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
+| `--auth <METHOD>` | The authentication method when the secrets allow several: api-key, auth-token, oauth-token, auth-file, vertex-ai |
+| `--mcp <NAME=COMMAND|NAME=URL>` | An MCP server for the harness: NAME=COMMAND starts a stdio server, COMMAND an absolute path with its arguments; NAME=https://URL connects to a streamable HTTP server where the harness can (Claude Code, ACP agents that advertise it). Repeatable |
+| `--mcp-header <NAME:HEADER=VAR|@FILE>` | A header for an HTTP --mcp server, its value read each turn from the variable VAR or the file @FILE and never stored, as a --secret is (so it needs --isolated or a sandbox), such as 'search:Authorization=@/run/search-auth'. Repeatable |
+| `--instructions <FILE>` | Standing instructions for the harness, read from FILE |
+| `--model <NAME>` | The model, or a size alias (small, medium, large, extra-large) where the harness defines one |
+| `--effort <LEVEL>` | Reasoning effort: low, medium, high, xhigh, or 0-100 |
+| `--telemetry <URL|off>` | Send the harness's OpenTelemetry to this OTLP/gRPC collector, or turn it off |
+| `--connector <GRANT>` | A connector the harness may call through the gateway (docs/connectors.md): CONNECTOR[@ACCOUNT][:read\|write\|write+confirm[:OP,OP...]], such as github:read or 'github:write:issues.*'; only into its private home (--isolated or a sandbox). Repeatable |
+| `--skill <NAME>` | A built-in skill to stage, with the skills it needs; the others are left out of the tool tree and the skill index (docs/knowledge-skills.md). Repeatable; unset, every built-in skill is staged |
+| `--network <open|none|HOSTS>` | The hosts the harness may reach (docs/egress.md): open, none, or rules '[METHOD\|METHOD ]HOST[:PORT][/PATH]' separated by commas, such as 'github.com,*.npmjs.org:443' or 'GET\|HEAD api.github.com/repos/*' (a rule naming a method or path is held to inside the connection) |
+| `--network-enforce <MODE>` | Refuse to run where the network policy cannot be enforced (required), or run with the proxy's variables only and say so (best-effort, the default) |
+| `--model-gateway <MODELS>` | Call the harness's models through Branchyard's model gateway (docs/model-gateway.md), which holds the provider's key, meters every call and holds the budgets; =MODELS limits it to these models, globs separated by commas, such as 'claude-sonnet-*' |
+
+### `by split resume`
+
+Go on with a split: start a plan you kept, or finish one that was cut off
+
+```text
+by split resume [OPTIONS] <NAME>
+```
+
+| Option | What it does |
+|---|---|
+| `<NAME>` | The split's name |
+| `-y, --yes` | Start the planned pieces without asking |
+
 ## `by send`
 
 Send a branch another prompt; waits for the turn (--detach returns at once)
@@ -391,7 +487,7 @@ by send [OPTIONS] <BRANCH> [PROMPT]
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -494,7 +590,7 @@ by fork [OPTIONS] <BRANCH> <PROMPT>
 | `--env <ID>` | With --remote, on run and fan: run on the server's execution preset ID, which supplies the provider, secrets, worker labels and model (GET /v1/execution-presets) |
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -573,7 +669,7 @@ by reincarnate [OPTIONS] <BRANCH>
 | `--env <ID>` | With --remote, on run and fan: run on the server's execution preset ID, which supplies the provider, secrets, worker labels and model (GET /v1/execution-presets) |
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -723,7 +819,7 @@ by task new [OPTIONS] <PROMPT>
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -867,7 +963,7 @@ by task fork [OPTIONS] <TASK> <PROMPT>
 | `--env <ID>` | With --remote, on run and fan: run on the server's execution preset ID, which supplies the provider, secrets, worker labels and model (GET /v1/execution-presets) |
 | `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -926,6 +1022,87 @@ by try [OPTIONS] [BRANCH]
 | `--status` | Show what is being tried |
 | `--force` | With --off: restore even files changed since the try, discarding those changes |
 | `--json` | Print JSON |
+
+## `by combine`
+
+Build one answer from the best parts of several attempts
+
+The attempts keep their branches; the answer gets its own.
+
+```text
+by combine [OPTIONS] <FAN|BRANCH>...
+```
+
+| Option | What it does |
+|---|---|
+| `<FAN|BRANCH>...` | A `by fan`'s name, or the branches to combine |
+| `--note <TEXT>` | What you want from the combination, such as whose design to keep |
+| `--json` | Print JSON (activity goes to standard error) |
+| `--harness <ID>` | The harness or profile that leads: it plans a split's pieces and finishes the joined work, or combines the attempts (default: claude-code) |
+| `-n, --name <NAME>` | The new branch's name, which a split's pieces' names start with (default: from the task, or from the attempts' names) |
+| `-b, --base <REV>` | Base revision of a split (default: HEAD); a combination starts where its attempts did |
+| `--check <CMD>` | Command that must pass before the branch merges, such as "cargo test": split into words like a shell does, then run directly, not through a shell (use `sh -c "..."` for pipes) |
+| `--budget-usd <DOLLARS>` | Stop once the harness's own cost estimate, or on the model gateway its metered cost, exceeds this many dollars |
+| `--max-turns <N>` | Stop after N turns |
+| `--max-minutes <MINUTES>` | Interrupt the turn after this many minutes (or a duration such as 90s or 2h) |
+| `--stall-after <MINUTES>` | Mark the branch stalled after this many minutes with no harness activity (or 90s, 2h, ...) |
+| `--stall-action <ACTION>` | What a stall does (one of `notify`, `interrupt`) |
+| `-y, --yes` | Grant every tool permission request without asking; the harness may write files and run commands |
+| `--ask` | Ask on the terminal for each tool permission request |
+| `--permissions <PRESET>` | Answer tool permission requests by a named preset: read-only, edit-worktree, or full (as --yes); see docs/egress.md#permission-presets |
+| `--allow-unapproved-tools` | Let the harness's own permissions decide what its profile cannot keep from your policy: a profile that routes no tool permission requests to Branchyard (Antigravity's stream, Pi, Amp), or one that keeps the policy only in a home Branchyard prepares, run in yours; see docs/harness-integration.md#composing-with-a-harnesss-own-permissions |
+| `--guard <MODE>` | Refuse to run a local turn under read-only or edit-worktree when the Landlock file guard cannot hold (required), or run unguarded with an advisory note (best-effort, the default); see docs/modes.md#the-file-guard |
+| `--isolated <BOOL>` | Private HOME, not a sandbox; the harness is then usually not logged in (one of `true`, `false`) |
+| `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
+| `--provider <PROVIDER>` | Where the harness runs: local, microsandbox, container, agent-sandbox, substrate or recipe:NAME (default: local, or the branch's own) |
+| `--pass-env <NAME,NAME,...>` | Variables to copy into the sandbox, such as API keys; nothing else is |
+| `--image <REF>` | OCI image with the harness installed; container and agent-sandbox require @sha256:DIGEST |
+| `--cpus <N>` | CPU limit for the sandbox |
+| `--memory <MIB>` | Sandbox memory in MiB |
+| `--live-branch` | Use the SDK's pause, live branching and full snapshots (unqualified; needs KVM) |
+| `--kube-context <CONTEXT>` | Existing operator-controlled kubeconfig context; requires --provider agent-sandbox |
+| `--kube-namespace <NAMESPACE>` | Operator-controlled Kubernetes namespace; requires --provider agent-sandbox |
+| `--sandbox-runtime <RUNTIME>` | Required runtime (default gvisor); runc only for container, microvm only for agent-sandbox (one of `gvisor`, `runc`, `microvm`) |
+| `--sandbox-network <NETWORK>` | Allocation-wide networking (default deny); Container unrestricted permits cloud metadata (one of `deny`, `unrestricted`) |
+| `--substrate-endpoint <URL>` | Agent Substrate Control API, https://HOST:PORT |
+| `--substrate-router <URL>` | Router base URL; requests identify the actor with its routing header |
+| `--substrate-template <NAME>` | Actor template that runs branchyard-bridge and the harness |
+| `--substrate-key <FILE>` | Bridge signing key from `branchyard-bridge keygen` |
+| `--substrate-api-token-file <FILE>` | File holding the Control bearer token, reread for every request |
+| `--substrate-server-name <NAME>` | Verified TLS service name for Control, including port-forwards |
+| `--substrate-egress <SUBSTRATE_EGRESS>` | Actor egress policy (default: deny); use --substrate-allow-host for an allowlist (one of `deny`, `unrestricted`) |
+| `--substrate-allow-host <HOST>` | DNS host the actor may reach; repeat for more hosts, *. matches one label |
+| `--substrate-atespace <NAME>` | Atespace for the actors (default: default) |
+| `--substrate-workdir <PATH>` | Where the worktree is copied in the actor (default: /workspace) |
+| `--substrate-home <PATH>` | The harness's HOME in the actor (default: /branchyard/home) |
+| `--substrate-ca <FILE>` | PEM authorities for the TLS Control API, and the router |
+| `--substrate-client-cert <FILE>` | PEM client certificate for the Control API, mutual TLS |
+| `--substrate-client-key <FILE>` | PEM key of --substrate-client-cert |
+| `--substrate-router-ca <FILE>` | PEM authorities for the TLS router, if not --substrate-ca |
+| `--substrate-insecure` | Allow http:// or ws:// to hosts other than loopback |
+| `--recipe-workdir <PATH>` | Where the worktree is copied on the machine (default: /tmp/branchyard/<branch>-<hash>/workspace) |
+| `--recipe-home <PATH>` | The harness's HOME on the machine (default: beside the workdir) |
+| `--keep-sandbox <WHAT>` | Between turns: destroy the sandbox (default) or pause it for the next turn |
+| `--sandbox-snapshots <N>` | Checkpoints that also keep a provider snapshot, with a kept sandbox (default 3) |
+| `--max-paused <N>` | Kept sandboxes of this provider in the repository before the least recently used is destroyed (default 4) |
+| `--max-kept-minutes <N>` | Minutes a kept sandbox may go unused before it is destroyed instead of resumed (default: never) |
+| `--require-label <LABEL>` | With --remote: only a worker carrying this label runs it (repeatable) |
+| `--env <ID>` | With --remote, on run and fan: run on the server's execution preset ID, which supplies the provider, secrets, worker labels and model (GET /v1/execution-presets) |
+| `--priority <N>` | With --remote: the operation's priority, -10 to 10 (default 0, or a spawned child's parent's); higher runs first |
+| `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
+| `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
+| `--auth <METHOD>` | The authentication method when the secrets allow several: api-key, auth-token, oauth-token, auth-file, vertex-ai |
+| `--mcp <NAME=COMMAND|NAME=URL>` | An MCP server for the harness: NAME=COMMAND starts a stdio server, COMMAND an absolute path with its arguments; NAME=https://URL connects to a streamable HTTP server where the harness can (Claude Code, ACP agents that advertise it). Repeatable |
+| `--mcp-header <NAME:HEADER=VAR|@FILE>` | A header for an HTTP --mcp server, its value read each turn from the variable VAR or the file @FILE and never stored, as a --secret is (so it needs --isolated or a sandbox), such as 'search:Authorization=@/run/search-auth'. Repeatable |
+| `--instructions <FILE>` | Standing instructions for the harness, read from FILE |
+| `--model <NAME>` | The model, or a size alias (small, medium, large, extra-large) where the harness defines one |
+| `--effort <LEVEL>` | Reasoning effort: low, medium, high, xhigh, or 0-100 |
+| `--telemetry <URL|off>` | Send the harness's OpenTelemetry to this OTLP/gRPC collector, or turn it off |
+| `--connector <GRANT>` | A connector the harness may call through the gateway (docs/connectors.md): CONNECTOR[@ACCOUNT][:read\|write\|write+confirm[:OP,OP...]], such as github:read or 'github:write:issues.*'; only into its private home (--isolated or a sandbox). Repeatable |
+| `--skill <NAME>` | A built-in skill to stage, with the skills it needs; the others are left out of the tool tree and the skill index (docs/knowledge-skills.md). Repeatable; unset, every built-in skill is staged |
+| `--network <open|none|HOSTS>` | The hosts the harness may reach (docs/egress.md): open, none, or rules '[METHOD\|METHOD ]HOST[:PORT][/PATH]' separated by commas, such as 'github.com,*.npmjs.org:443' or 'GET\|HEAD api.github.com/repos/*' (a rule naming a method or path is held to inside the connection) |
+| `--network-enforce <MODE>` | Refuse to run where the network policy cannot be enforced (required), or run with the proxy's variables only and say so (best-effort, the default) |
+| `--model-gateway <MODELS>` | Call the harness's models through Branchyard's model gateway (docs/model-gateway.md), which holds the provider's key, meters every call and holds the budgets; =MODELS limits it to these models, globs separated by commas, such as 'claude-sonnet-*' |
 
 ## `by compare`
 
@@ -1228,7 +1405,7 @@ by review [OPTIONS] <BRANCH>
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -1312,7 +1489,7 @@ by plan approve [OPTIONS] <BRANCH>
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |
@@ -1360,7 +1537,7 @@ by plan reject [OPTIONS] <BRANCH>
 | `--command <CMD>` | Launch this instead of the profile's executable, for development and testing |
 | `--no-preflight` | Skip the check, before any branch is created, that the harness is installed and not verified logged out (it is not made for --command or a routed run) |
 | `--delegate <DEPTH>` | Let the harness create child branches through Branchyard's MCP tools, DEPTH levels deep (default 1) |
-| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as codex,gemini-cli; without it, only its own. Needs --delegate |
+| `--helpers <ID,ID,...>` | The harnesses or profiles the delegating harness may start as children, such as antigravity,codex; without it, only its own. Needs --delegate |
 | `--allow-delegation` | Allow the harness's own by commands that act as its branch (spawn, inspect, send, wait, discard, artifact, ask, ...; see docs/delegation.md) without asking; nothing else |
 | `--no-wake` | Do not start the harness's next turn on its own when its turn ends while its children run and they then settle |
 | `--secret <NAME[=VAR|=@FILE]>` | A credential for the harness, such as ANTHROPIC_API_KEY, from the variable of that name, VAR, or FILE; written only into its private home (--isolated or a sandbox). Repeatable |

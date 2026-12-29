@@ -8,7 +8,7 @@ Give one coding agent the API, another the UI and a third the review. Let a lead
 
 Start on your laptop with a Git worktree per agent. Add a sandbox when you need isolation. Leave long jobs on a persistent Branchyard server and review them from your phone.
 
-[Try it without a model](docs/getting-started.md#compare-two-patches-without-a-model) · [Delegate a feature](#delegate-a-feature) · [Choose where to run](#choose-where-to-run) · [Connect AIPlex](#use-a-team-access-point)
+[Try it without a model](docs/getting-started.md#compare-two-patches-without-a-model) · [Split a task](#split-a-task) · [Choose where to run](#choose-where-to-run) · [Connect AIPlex](#use-a-team-access-point)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/console-branches-dark.png">
@@ -39,21 +39,21 @@ sh examples/compare-local.sh
 
 Two scripted agents finish. One writes HTTP status 500, the other 200. Watch the first merge fail and the second pass. The demo deletes its temporary repository on exit. No model login, Rust build or server required.
 
-## Delegate a feature
+## Split a task
 
-Say you’re adding CSV export. One agent builds the endpoint while another adds the download button. Have a third review the combined change once both patches are in. You can [keep your current session in charge](docs/cooperative-teams.md) or [let a lead agent delegate](docs/delegation.md#turning-it-on).
-
-In a trusted Rust repository with Claude Code signed in, give the lead a budget and a check.
+Say you’re adding CSV export. One agent plans the pieces and shows you the plan. You say go. One agent builds the endpoint while another adds the download button.
 
 ```sh
-by run "Delegate the CSV export endpoint and download button. Integrate both patches, then delegate review of the combined change." \
-  --name csv-export --harness claude-code --delegate \
-  --budget-usd 3 --max-turns 5 --check "cargo test" --ask
+by split "Add CSV export: the endpoint and the download button" \
+  --name csv-export --helpers codex,antigravity --budget-usd 3 --check "cargo test"
 ```
 
-- **Divide the work.** Give each agent a brief, a budget and the paths it owns. [Set dependencies](docs/graph.md) so the reviewer starts after the lead integrates both patches.
-- **Inspect the team.** Use `by ls` for the branch tree and `by diff csv-export` for the lead’s combined patch. When it’s ready and you’ve reviewed it, `by merge csv-export` runs the check on the proposed merge.
-- **Reuse the team.** Save the roles, models and checks in a [team file](docs/rigs.md). Preview the [example](examples/rigs/feature.toml) with `by rig check examples/rigs/feature.toml` from a Branchyard checkout.
+Branchyard joins the pieces, runs the check on the joined result and has the lead fix what fails. You get one change. Look at it with `by diff csv-export`, then run `by merge csv-export`.
+
+- **Carry on after a crash.** Run `by split resume csv-export`. Finished pieces stay finished. [How splits work](docs/split.md).
+- **Let an agent decide.** Give one agent `--delegate` and it hands out work when it sees fit. [How to delegate](docs/delegation.md#turning-it-on).
+- **Keep your own session in charge.** Your Claude Code or Codex session can [lead a team](docs/cooperative-teams.md) without restarting.
+- **Reuse a team.** Save the roles, models and checks in a [team file](docs/rigs.md). Preview the [example](examples/rigs/feature.toml) with `by rig check examples/rigs/feature.toml` from a Branchyard checkout.
 
 Working with [documents and data](#work-with-documents-and-data)? Split the research and charts across agents, then have one assemble the deck.
 
@@ -78,6 +78,8 @@ by diff dates-codex
 by explain dates-codex
 by merge dates-codex
 ```
+
+Like parts of both? `by combine dates` builds one answer from the best of each, on a new branch ([how](docs/fleet.md#combine-attempts)).
 
 If the target moved, the combined code can fail even after the candidate passed. A failed check leaves the target unchanged. The other worktree stays available for review.
 

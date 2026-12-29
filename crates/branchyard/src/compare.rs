@@ -99,6 +99,7 @@ impl Attempt {
 
 /// An attempt's check. Serialized as an object tagged by `state`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AttemptCheck {
     /// The branch has no check.

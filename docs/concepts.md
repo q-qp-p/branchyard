@@ -20,6 +20,8 @@ This page explains the core terms you will see in `by ls`, `by show`, and `branc
 |---|---|---|---|
 | `by run` | You | One branch on a single harness | You have a specific task to run on one agent |
 | `by fan` | You | The same prompt across several harnesses (`NAME-HARNESS`), followed by a comparison table (`--judge` adds an automated evaluation) | You want to compare how different harnesses solve the same problem and merge the best result (`by compare --pick`) |
+| `by split` | You | One task planned into pieces, one branch per piece, joined into the lead's branch and checked | You want several agents to share one job ([split](split.md)) |
+| `by combine` | You | A new branch built from the best parts of several attempts | You ran `by fan` and like parts of more than one answer ([combine](fleet.md#combine-attempts)) |
 | `by map` | You | One prompt applied to each item in a list, with one branch per item and structured outputs validated against a JSON schema | You want to run the same analysis or change across many inputs ([map](map.md)) |
 | `by spawn`, `by delegate` | An agent inside a running branch | Child branches under the parent branch, each with its own harness, prompt, and budget | You want an agent to break down a complex task into subtasks, integrate child results with `by integrate`, and resume automatically when its children finish ([delegation](delegation.md)) |
 
@@ -27,7 +29,7 @@ You can also run `by fork` to start a new branch from an existing branch's candi
 
 ## Harness, profile, provider
 
-- **Harness**: A coding agent CLI you run in a terminal, such as `claude-code`, `codex`, or `gemini-cli`. Select one with `--harness ID`, or run `by harnesses` to see which ones are installed and logged in.
+- **Harness**: A coding agent CLI you run in a terminal, such as `claude-code`, `codex`, or `antigravity`. Select one with `--harness ID`, or run `by harnesses` to see which ones are installed and logged in.
 - **Profile**: The protocol driver Branchyard uses to communicate with a harness (such as `claude-code-stream-json`, `claude-code-acp`, or `codex-app-server`). Some harnesses support more than one protocol profile. `--harness` accepts either a harness ID or a profile ID, and `by harnesses --profiles` lists all profiles.
 - **Provider**: The execution environment where the harness process runs (`--provider`): `local` (the default), `microsandbox`, `substrate`, or `recipe:NAME`. Note that this is separate from the LLM API provider (Anthropic, OpenAI, and others), which is configured inside the harness or via the `[models]` gateway.
 

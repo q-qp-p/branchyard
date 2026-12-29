@@ -54,6 +54,57 @@ fn no_preflight_is_a_flag_of_the_commands_that_check_the_harness() {
 }
 
 #[test]
+fn split_takes_a_task_or_resumes_and_combine_takes_attempts() {
+    let Command::Split {
+        action: None,
+        split,
+        json: false,
+    } = parse_str(
+        "split 'add export' --helpers codex,antigravity --pieces 6 --piece 'the button' \
+         --piece 'the service' -n export --harness claude-code --check 'npm test' --yes",
+    )
+    .unwrap()
+    else {
+        panic!("not a split");
+    };
+    assert_eq!(split.prompt.as_deref(), Some("add export"));
+    assert_eq!(split.helpers.unwrap().0, ["codex", "antigravity"]);
+    assert_eq!(split.max_pieces, Some(6));
+    assert_eq!(split.pieces_given, ["the button", "the service"]);
+    let task = split.task.into_inner();
+    assert_eq!(task.name.as_deref(), Some("export"));
+    assert_eq!(task.check, Some(vec!["npm".to_owned(), "test".to_owned()]));
+    assert_eq!(task.permissions, Permissions::Yes);
+
+    assert!(matches!(
+        parse_str("split resume export -y --json").unwrap(),
+        Command::Split { json: true, action: Some(SplitAction::Resume { name, yes: true }), .. }
+            if name == "export"
+    ));
+    for refused in [
+        "split",
+        "split x --pieces 0",
+        "split x --pieces 17",
+        "split x --piece ' '",
+        "split x --auto",
+        "split x --delegate",
+        "combine",
+    ] {
+        assert!(parse_str(refused).is_err(), "{refused}");
+    }
+
+    let Command::Combine(combine) =
+        parse_str("combine a b --note 'keep a' --harness codex --json").unwrap()
+    else {
+        panic!("not a combine");
+    };
+    assert_eq!(combine.targets, ["a", "b"]);
+    assert_eq!(combine.note.as_deref(), Some("keep a"));
+    assert!(combine.json);
+    assert_eq!(combine.task.harness.as_deref(), Some("codex"));
+}
+
+#[test]
 fn map_runs_a_prompt_or_takes_an_action() {
     let Command::Map {
         action: None,

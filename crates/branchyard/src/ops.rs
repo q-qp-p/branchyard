@@ -430,6 +430,7 @@ pub(crate) fn remove_noting(
     store.delete_held(lease)?;
     // Its task lists it as removed, and the name is free for another.
     crate::tasks::forget(&yard.root, name);
+    crate::split::forget(yard, name);
     // What waited for it can never start now.
     crate::graph::settled(yard, name, None);
     crate::storage::gc_after_removal(&store)?;
