@@ -116,28 +116,37 @@ class ArchiveTests(unittest.TestCase):
             for path, data in package.inputs(package.SDK).items():
                 self.assertEqual(sdk_zip.read(f"branchyard-sdk/{path}"), data)
 
+    def scratch_checkout(self) -> Path:
+        """A copy of the manifests `build` checks, which `package` reads until the test ends.
+        A test breaks this one: other checks read the checkout's own manifests at the same time."""
+        root = self.root / "checkout"
+        manifests = [(package.PLUGIN / host).relative_to(ROOT) for host in package.HOST_MANIFESTS]
+        for name in [Path("Cargo.toml"), package.MARKETPLACE.relative_to(ROOT), *manifests]:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes((ROOT / name).read_bytes())
+        plugin, marketplace = (root / path.relative_to(ROOT) for path in (package.PLUGIN, package.MARKETPLACE))
+        for name, value in (("ROOT", root), ("PLUGIN", plugin), ("MARKETPLACE", marketplace)):
+            patch = mock.patch.object(package, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return root
+
     def test_manifests_must_match_the_workspace_version(self):
-        original = (package.PLUGIN / ".codex-plugin/plugin.json").read_text()
-        try:
-            broken = json.loads(original)
-            broken["version"] = "9.9.9"
-            (package.PLUGIN / ".codex-plugin/plugin.json").write_text(json.dumps(broken))
-            with self.assertRaises(ValueError):
-                package.build(self.root / "broken")
-        finally:
-            (package.PLUGIN / ".codex-plugin/plugin.json").write_text(original)
+        self.scratch_checkout()
+        path = package.PLUGIN / ".codex-plugin/plugin.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "version": "9.9.9"}))
+        with self.assertRaisesRegex(ValueError, r"^\.codex-plugin/plugin\.json's name and version must be"):
+            package.build(self.root / "broken")
 
     def test_the_marketplace_must_list_the_plugin_at_the_workspace_version(self):
+        self.scratch_checkout()
         original = package.MARKETPLACE.read_text()
-        try:
-            for field, value in (("version", "9.9.9"), ("source", "./plugins/elsewhere")):
-                broken = json.loads(original)
-                broken["plugins"][0][field] = value
-                package.MARKETPLACE.write_text(json.dumps(broken))
-                with self.assertRaises(ValueError):
-                    package.build(self.root / "broken")
-        finally:
-            package.MARKETPLACE.write_text(original)
+        for field, value in (("version", "9.9.9"), ("source", "./plugins/elsewhere")):
+            broken = json.loads(original)
+            broken["plugins"][0][field] = value
+            package.MARKETPLACE.write_text(json.dumps(broken))
+            with self.assertRaisesRegex(ValueError, r"^\.claude-plugin/marketplace\.json must name an owner"):
+                package.build(self.root / "broken")
 
     def test_the_sdk_version_must_match_the_workspace_version(self):
         with mock.patch.object(package, "sdk_version", return_value="9.9.9"), self.assertRaises(ValueError) as raised:
