@@ -34,6 +34,9 @@ jobs:
           python-version: '3.12'
       - run: pip install ruff==0.15.8 mypy==2.4.0
       - run: python -m pip install --require-hashes -r tools/docs_site/requirements.lock
+      # check.py runs four steps at a time. rustup installs the pinned toolchain
+      # at the first cargo or rustc call, and two installs at once break it.
+      - run: cargo --version
       - run: python3 tools/check.py --fast --keep-going
       - run: cargo fmt --all -- --check
   build-tests:
