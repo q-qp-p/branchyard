@@ -84,6 +84,7 @@ pub struct SplitPlan {
     /// What every piece must agree on: names, signatures, formats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The pieces, at least one.
     pub pieces: Vec<SplitPiece>,
 }
 
@@ -92,6 +93,7 @@ pub struct SplitPlan {
 pub struct SplitSpec {
     /// The split's name, which is its lead branch's.
     pub name: String,
+    /// What the person asked for.
     pub task: String,
     /// Pieces the person already has in mind, in their words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -107,6 +109,7 @@ pub struct SplitSpec {
     /// What the caller needs to run it again, such as its command line.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub launch: serde_json::Value,
+    /// When it was asked for, in milliseconds since 1970.
     pub created_ms: u64,
     /// The pieces, once planned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,9 +165,13 @@ impl SplitSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SplitPieceReport {
+    /// The piece's name.
     pub name: String,
+    /// The branch it ran on.
     pub branch: String,
+    /// The harness that did it.
     pub harness: String,
+    /// That branch's status.
     pub status: BranchStatus,
     /// Its work is in the lead's branch.
     pub joined: bool,
@@ -182,6 +189,7 @@ pub struct SplitPieceReport {
 pub struct SplitReport {
     /// The branch that holds the joined change.
     pub lead: BranchInfo,
+    /// How each piece ended, in the plan's order.
     pub pieces: Vec<SplitPieceReport>,
     /// The check, run on the joined result.
     pub check: AttemptCheck,

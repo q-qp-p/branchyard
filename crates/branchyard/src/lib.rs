@@ -1434,7 +1434,7 @@ impl Yard {
     /// Build one answer from the best parts of `attempts` at one task, on a
     /// new branch from the commit they started from; `note` says what the
     /// person wants from it. The attempts stay as they are. See
-    /// `docs/fleet.md#combining-attempts`.
+    /// `docs/fleet.md#combine-attempts`.
     pub fn combine(
         &self,
         attempts: &[String],

@@ -236,8 +236,8 @@ class RealDocs(unittest.TestCase):
             self.assertRegex(matrix, rf"(?m)^\| {re.escape(agent)} \(`[a-z-]+`\) \| `")
 
     def test_the_landing_page_quotes_a_recorded_run(self):
-        self.assertIn("all 12 of our delegation tests", self.landing)
-        self.assertIn("12/12", (ROOT / "docs" / "dogfood" / "round5" / "README.md").read_text())
+        self.assertIn("finished the job for $0.40", self.landing)
+        self.assertIn("$0.40 reported in all", (ROOT / "docs" / "dogfood" / "round8" / "README.md").read_text())
 
 
 if __name__ == "__main__":

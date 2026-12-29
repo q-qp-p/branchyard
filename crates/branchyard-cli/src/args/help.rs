@@ -708,7 +708,7 @@ See docs/registry.md.";
 
 pub(crate) const IMAGES_EXAMPLES: &str = "\
 Examples:
-  by images build --harness codex --harness antigravity --tag ghcr.io/me/tc:1 --push
+  by images build --harness codex --harness pi --tag ghcr.io/me/tc:1 --push
   by images build --provider container --allow-unpinned --harness claude-code
   by images list
   by images show ghcr.io/me/tc:1
