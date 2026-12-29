@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The website has a new front page and a new look on every page. It opens with what you can do: split a job across your agents, or let them compete and choose the best answer. Each step has its own Copy button, and the page works on a phone and in dark mode.
+- The website has a new front page and a new look on every page. It opens with what you can do: split a job across your agents, or let them compete and choose the best answer. Each step has its own Copy button, and the page works on a phone and in dark mode. Its documentation list opens the four entries that are files of the repository, such as Contributing, on GitHub; those links led nowhere.
 - `by send --retry` runs the prompt that was cut off. After a crash early in a second or later turn it ran the branch's first prompt again.
 - A branch whose engine stopped while its worktree was being made can be retried. It ended `failed`, and neither `--retry` nor a new prompt could start it; only `by rm` helped. A checkout cut short is made again instead of being taken for work that deletes files.
 - A full disk or another failed write during a turn no longer leaves the branch `failed` with `--retry` refused. The turn is settled from its journal, and one that had finished keeps its result.

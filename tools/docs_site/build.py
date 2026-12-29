@@ -507,10 +507,12 @@ def build(root: Path, out: Path) -> list[str]:
     links: dict[str, PurePosixPath] = {}
     order: list[PurePosixPath] = []
     shelf_of: dict[PurePosixPath, str] = {}
+    outside = Links(root, PurePosixPath("docs/README.md"), images, missing)
     for shelf in shelves:
         for entry in shelf.entries:
             path = urlsplit(entry.href).path
             if not path.endswith(".md") or path.startswith(".."):
+                entry.href = outside(entry.href)  # not a page of the site: the file on GitHub
                 continue
             target = out_path(PurePosixPath("docs", path))
             if target not in titles:
