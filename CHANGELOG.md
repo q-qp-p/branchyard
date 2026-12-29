@@ -2,16 +2,20 @@
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-29
+
+This release lets several agents share one job, and lets you build one answer from several attempts.
+
 **New**
 
-- `by split "TASK"` shares one task among several agents. One agent plans the pieces and you see the plan before anything starts. Each piece runs on its own branch at the same time. Branchyard joins them, runs your check on the joined result and has the lead fix what fails. You get one branch to merge. `by split resume NAME` carries on after a crash. [How to split a task](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/split.md).
+- `by split "TASK"` shares one task among several agents. One agent plans the pieces and you see the plan before anything starts. Each piece runs on its own branch at the same time. Branchyard joins them, runs your check on the joined result and has the lead fix what fails. You get one branch to merge. `by split resume NAME` carries on after a crash. [How to split a task](https://github.com/vamsiramakrishnan/branchyard/blob/v0.12.0/docs/split.md).
 - `by combine` builds one answer from the best parts of several attempts, on a new branch. Give it a fan's name or the branches.
 
 **Changed**
 
 - The website, the help and the examples show Antigravity where they showed Gemini CLI. Gemini CLI still works.
 
-Evidence: tests with a fake agent, which include killing `by split` in the middle and resuming it. We also ran both commands with real Claude Code and Antigravity on a small project on 29 December 2026; [the record](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/dogfood/round8/README.md) says what happened. Not done: a large repository, and more than two pieces with real agents.
+Evidence: tests with a fake agent, which include killing `by split` in the middle and resuming it. We also ran both commands with real Claude Code and Antigravity on a small project on 29 December 2026; [the record](https://github.com/vamsiramakrishnan/branchyard/blob/v0.12.0/docs/dogfood/round8/README.md) says what happened. Not done: a large repository, and more than two pieces with real agents.
 
 ## 0.11.0 - 2026-12-29
 
