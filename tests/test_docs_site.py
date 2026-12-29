@@ -3,7 +3,9 @@
 between pages become links between HTML files, links out of docs/ go to GitHub, and images are
 carried into the site."""
 
+import html
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -131,33 +133,20 @@ class Site(unittest.TestCase):
         self.assertIn("--no-setup", landing)
         self.assertIn("export PATH=&quot;$HOME/.local/bin:$PATH&quot;\nby --version", landing)
 
-    def test_homepage_links_delegation_execution_and_persistence_separately(self):
-        docs = self.root / "docs"
-        guides = ("delegation", "modes", "server")
-        rows = "".join(f"| [{name}]({name}.md) | Guide |\n" for name in guides)
-        (docs / "README.md").write_text(INDEX.replace("| [Start]", rows + "| [Start]"))
-        for name in guides:
-            (docs / f"{name}.md").write_text(f"# {name}\n")
-        self.assertEqual(build.build(self.root, self.out), [])
+    def test_a_landing_link_leads_to_the_list_when_the_page_does_not_exist(self):
         landing = (self.out / "index.html").read_text()
-        paths = landing.split('aria-label="Ways to work"', 1)[1].split("</nav>", 1)[0]
-        for name in guides:
-            self.assertIn(f'href="{name}.html"', paths)
+        self.assertIn('<a class="more" href="#docs">How to run a server</a>', landing)
+        self.assertIn('id="docs"', landing)
 
-    def test_team_setup_links_to_distinct_model_and_sandbox_guides(self):
-        docs = self.root / "docs"
-        index = INDEX.replace(
-            "| [Start]",
-            "| [Models](model-gateway.md) | Configure routes. |\n"
-            "| [Compute](sandboxplex.md) | Limit sandboxes. |\n| [Start]",
-        )
-        (docs / "README.md").write_text(index)
-        (docs / "model-gateway.md").write_text("# Models\n\n## Connect a repository\n")
-        (docs / "sandboxplex.md").write_text("# SandboxPlex\n")
-        self.assertEqual(build.build(self.root, self.out), [])
-        team = (self.out / "index.html").read_text().split('class="team-setup"', 1)[1].split("</nav>", 1)[0]
-        self.assertIn('href="model-gateway.html#connect-a-repository"', team)
-        self.assertIn('href="sandboxplex.html"', team)
+    def test_the_fonts_come_with_the_site_and_nothing_loads_from_another_host(self):
+        css = (self.out / "site.css").read_text()
+        urls = re.findall(r"url\(([^)]+)\)", css)
+        self.assertTrue(urls)
+        for url in urls:
+            self.assertTrue((self.out / url).is_file(), url)
+        for name in ("Schibsted-Grotesk", "Commit-Mono"):
+            notice = (self.out / "fonts" / f"LICENSE-{name}.txt").read_text()
+            self.assertIn("SIL Open Font License", notice)
 
     def test_the_search_index_has_each_page_and_its_sections(self):
         index = json.loads((self.out / "search.json").read_text())
@@ -178,9 +167,69 @@ class Site(unittest.TestCase):
 
 
 class RealDocs(unittest.TestCase):
+    """The landing page's claims, against the docs and the catalog of this checkout."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.out = Path(tmp.name) / "site"
+        cls.missing = build.build(ROOT, cls.out)
+        cls.landing = (cls.out / "index.html").read_text()
+        cls.commands = [
+            html.unescape(re.sub(r"<[^>]+>", "", code)).replace("\\\n", "")
+            for code in re.findall(r"<pre><code>(.*?)</code></pre>", cls.landing, re.S)
+        ]
+
     def test_the_repository_docs_build_with_no_dead_links(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(build.build(ROOT, Path(tmp) / "site"), [])
+        self.assertEqual(self.missing, [])
+
+    def test_every_landing_link_reaches_a_page_and_its_heading(self):
+        for name, (page, heading) in build.LANDING_LINKS.items():
+            target = self.out / build.out_path(PurePosixPath("docs", page))
+            self.assertTrue(target.is_file(), f"{name}: {page}")
+            if heading:
+                self.assertIn(f'id="{heading}"', target.read_text(), f"{name}: {page}#{heading}")
+        for ident in re.findall(r'href="(?:index\.html)?#([^"]+)"', self.landing):
+            self.assertIn(f'id="{ident}"', self.landing)
+
+    def test_every_command_on_the_landing_page_is_in_the_reference(self):
+        reference = (ROOT / "docs" / "cli-reference.md").read_text()
+        inline = re.findall(r"<code>(by [^<]+)</code>", self.landing)
+        lines = [line for block in self.commands for line in block.splitlines()] + inline
+        checked = 0
+        for line in lines:
+            match = re.match(r"by ([a-z]+)", line)
+            if not match:
+                continue
+            if match[1] == "serve":  # the server's own parser, which the reference does not list
+                self.assertIn(line, (ROOT / "docs" / "surfaces.md").read_text())
+                continue
+            section = reference.split(f"\n## `by {match[1]}`\n", 1)
+            self.assertEqual(len(section), 2, line)
+            options = section[1].split("\n## ", 1)[0]
+            for flag in re.findall(r"--[a-z-]+", re.sub(r'"[^"]*"', "", line)):
+                self.assertRegex(options, rf"{flag}\b", line)
+            checked += 1
+        self.assertGreaterEqual(checked, 8)
+
+    def test_a_copy_button_never_merges_before_the_reader_has_looked(self):
+        for block in self.commands:
+            commands = [line for line in block.splitlines() if re.match(r"by [a-z]", line)]
+            self.assertLessEqual(len(commands), 1, block)
+
+    def test_every_agent_the_landing_page_names_has_a_driver(self):
+        section = self.landing.split('id="your-agents"', 1)[1].split("</ul>", 1)[0]
+        agents = re.findall(r"<li[^>]*>([^<]+)</li>", section)
+        self.assertGreater(len(agents), 3)
+        matrix = (ROOT / "docs" / "compatibility.md").read_text()
+        for agent in agents:
+            # Name, then a profile: a harness without a driver has a dash there.
+            self.assertRegex(matrix, rf"(?m)^\| {re.escape(agent)} \(`[a-z-]+`\) \| `")
+
+    def test_the_landing_page_quotes_a_recorded_run(self):
+        self.assertIn("all 12 of our delegation tests", self.landing)
+        self.assertIn("12/12", (ROOT / "docs" / "dogfood" / "round5" / "README.md").read_text())
 
 
 if __name__ == "__main__":
