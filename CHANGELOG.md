@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Changed**
+
+- A release no longer stops when GitHub has no Mac free. Every 15 minutes GitHub re-runs the Mac jobs it dropped, up to 20 attempts. A job that failed for any other reason still stops the release. [When no Mac is free](https://github.com/vamsiramakrishnan/branchyard/blob/main/docs/distribution.md#when-no-mac-is-free).
+
 ## 0.12.0 - 2026-12-29
 
 This release lets several agents share one job, and lets you build one answer from several attempts.

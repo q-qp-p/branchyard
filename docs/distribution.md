@@ -294,6 +294,27 @@ ever ran on pull requests are rejected. Rehearsals via `workflow_dispatch`
 
 Then review the draft GitHub release and publish it; publication is manual.
 
+#### When no Mac is free
+
+GitHub drops a macOS job that waits too long for a runner, and the Release run
+fails with nothing wrong in it. [Retry dropped Mac jobs](../.github/workflows/retry-macos.yml)
+looks every 15 minutes and re-runs those jobs, so you do not have to. It
+re-runs a release only when missing Macs are the one thing that stopped it:
+
+- Any job that failed for another reason stops the retry, and the run stays red
+  until you look at it.
+- It gives up after 20 attempts, or three days after the release started.
+- It leaves `main` and pull request rehearsals alone, so they do not take Macs
+  from a release.
+
+To stop it for one release, cancel the Release run while the job waits. After it
+gives up, press "Re-run failed jobs" on the run yourself. To see what it would do
+now, run `python3 tools/retry_macos_jobs.py --repo OWNER/NAME --dry-run`.
+
+Evidence: hermetic tests with a fake `gh`, whose dropped job is recorded from the
+0.11.0 release. Not done: a retry on GitHub itself, because a schedule runs only
+from `main`.
+
 The cut moves the body of `## Unreleased` under `## VERSION - DATE` (today's
 date unless `--date`) and leaves a fresh empty `## Unreleased` above it, runs
 `release_version.py --set VERSION` and `docs_facts.py --write`, and prints the
