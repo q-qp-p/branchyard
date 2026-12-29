@@ -159,10 +159,21 @@ fn on_path(program: &str) -> PathBuf {
         .unwrap()
 }
 
+/// Written by a child, so that this process never has the script open: a
+/// child another worker forks meanwhile would inherit the descriptor, and
+/// until it execs, running the script fails with "Text file busy".
 fn script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write as _;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success(), "write {}", path.display());
 }
 
 impl Trial {
@@ -280,7 +291,18 @@ impl Trial {
     }
 
     fn act(&self, act: Act, fault: Option<Fault>) -> ExitStatus {
-        self.command(act, fault).status().unwrap()
+        let stderr = std::fs::File::create(self.path("stderr")).unwrap();
+        let mut command = self.command(act, fault);
+        command.stderr(stderr).status().unwrap()
+    }
+
+    /// Fails if the last act ended badly and no fault was the reason: the
+    /// sweep has not reached its end, something else is wrong.
+    fn faultless(&self, status: ExitStatus) -> Result<(), String> {
+        check(self.fired() || status.success(), || {
+            let said = std::fs::read_to_string(self.path("stderr")).unwrap();
+            format!("failed with no fault ({status}): {}", said.trim())
+        })
     }
 
     fn fired(&self) -> bool {
@@ -792,9 +814,8 @@ fn sweep_faults_in(
     sweep(&what, least, |n| {
         let trial = Trial::ready_for(act, scope.map(|s| format!("{s}-{n}")));
         let status = trial.act(act, Some(fault(n)));
-        if !trial.fired() && !status.success() {
-            // Not the end of the sweep: something else is wrong.
-            return (true, Err(format!("failed with no fault ({status})")));
+        if let Err(why) = trial.faultless(status) {
+            return (true, Err(why));
         }
         let judged = trial
             .judged(act)
@@ -817,7 +838,10 @@ fn sweep_twice(
         let mut left = Vec::new();
         for m in 1.. {
             let trial = Trial::ready_for(act, None);
-            trial.act(act, Some(first(n)));
+            let status = trial.act(act, Some(first(n)));
+            if let Err(why) = trial.faultless(status) {
+                return (true, Err(why));
+            }
             if !trial.fired() {
                 return (false, Ok(()));
             }
@@ -825,7 +849,10 @@ fn sweep_twice(
             if trial.path("git.log").exists() {
                 trial.forget_git();
             }
-            trial.act(Act::Recover, Some(second(m)));
+            let status = trial.act(Act::Recover, Some(second(m)));
+            if let Err(why) = trial.faultless(status) {
+                return (true, Err(format!("and at {m} of its recovery: {why}")));
+            }
             let settled = trial.status_once_recovered();
             if !trial.fired() {
                 // This recovery had no fault, so it says how the turn ended:
@@ -848,6 +875,22 @@ fn sweep_twice(
     // Every cut leaves something to recover, and that is written down.
     let twice = twice.into_inner();
     assert!(twice >= least, "{what}: only {twice} second faults fired");
+}
+
+/// An engine that cannot work is no end of a sweep: both sweeps say why.
+#[test]
+fn an_act_that_ends_badly_with_no_fault_is_reported_with_its_reason() {
+    branchyard_testkit::fake_agent_here();
+    let trial = Trial::new();
+    let status = trial.act(Act::Run, Some(Fault::Commit("count", 0)));
+    assert_eq!(trial.faultless(status), Ok(()));
+
+    let trial = Trial::new();
+    script(&trial.path("bin/git"), "#!/bin/sh\nexit 1\n");
+    let status = trial.act(Act::Run, Some(Fault::Commit("after", 1000)));
+    let why = trial.faultless(status).unwrap_err();
+    assert!(why.contains("failed with no fault"), "{why}");
+    assert!(why.contains("NotARepository"), "{why}");
 }
 
 #[test]
