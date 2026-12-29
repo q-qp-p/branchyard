@@ -5,7 +5,7 @@
 mod common;
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
@@ -1542,4 +1542,64 @@ fn auto_resume_is_bounded_and_refused_where_nothing_acts_on_it() {
         said.contains("a plan's decision is not gone on with"),
         "{said}"
     );
+}
+
+/// Read one response, head and body, and return its status line.
+fn answer(reader: &mut BufReader<TcpStream>) -> String {
+    let mut status = String::new();
+    reader.read_line(&mut status).unwrap();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    status
+}
+
+/// A request whose small body arrives after its head keeps its connection,
+/// though nothing reads that body: a handler that takes none, an unknown
+/// route, and a refused token. The server used to answer first and close,
+/// and the client's next request on the connection got no answer.
+#[test]
+fn a_body_that_arrives_after_its_head_keeps_the_connection() {
+    let f = Fixture::new();
+    let server = Server::start(f.config());
+    for (path, token, expected) in [
+        ("/v1/services/gc", TOKEN, "200"),
+        ("/v1/nothing", TOKEN, "404"),
+        ("/v1/services/gc", "wrong", "401"),
+    ] {
+        let mut stream = TcpStream::connect(server.addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+        )
+        .unwrap();
+        // Requests on other connections, so the server has seen the head by itself.
+        for _ in 0..3 {
+            server.client().repos().unwrap();
+        }
+        stream.write_all(b"{}").unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let first = answer(&mut reader);
+        assert!(first.contains(expected), "{path}: {first:?}");
+        write!(
+            stream,
+            "GET /v1/services HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+        )
+        .unwrap();
+        let second = answer(&mut reader);
+        assert!(second.contains("200"), "{path}, next request: {second:?}");
+    }
 }

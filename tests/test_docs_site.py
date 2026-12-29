@@ -193,6 +193,14 @@ class RealDocs(unittest.TestCase):
         for ident in re.findall(r'href="(?:index\.html)?#([^"]+)"', self.landing):
             self.assertIn(f'id="{ident}"', self.landing)
 
+    def test_every_link_out_of_the_landing_page_exists(self):
+        repository = f"{build.REPO_URL}/blob/main/"
+        for href in re.findall(r'<a [^>]*href="([^"#]+)', self.landing):
+            if href.startswith(repository):
+                self.assertTrue((ROOT / href.removeprefix(repository)).exists(), href)
+            elif "://" not in href:
+                self.assertTrue((self.out / href).is_file(), href)
+
     def test_every_command_on_the_landing_page_is_in_the_reference(self):
         reference = (ROOT / "docs" / "cli-reference.md").read_text()
         inline = re.findall(r"<code>(by [^<]+)</code>", self.landing)

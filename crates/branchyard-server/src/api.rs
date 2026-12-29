@@ -992,6 +992,8 @@ fn layered(app: Shared, routes: Router<Shared>) -> Router {
         .layer(tower::limit::GlobalConcurrencyLimitLayer::new(
             MAX_CONCURRENT_REQUESTS,
         ))
+        // Outside the concurrency limit: a slow sender holds no slot.
+        .layer(middleware::from_fn(whole_small_body))
         // Inside `request_id` (below), so its span sees the ID that
         // middleware assigns to the request's extensions.
         .layer(
@@ -1313,6 +1315,42 @@ async fn request_id(mut request: Request, next: Next) -> Response {
         response.headers_mut().insert("x-request-id", value);
     }
     response
+}
+
+/// The largest body [`whole_small_body`] reads before the request is handled.
+const SMALL_BODY: u64 = 64 * 1024;
+
+/// How long a small body may take to arrive, as long as a request's head may.
+const SMALL_BODY_WAIT: Duration = Duration::from_secs(30);
+
+/// Read a small body whole before anything answers the request. hyper
+/// closes a connection whose request body has not arrived when the answer
+/// is ready, often without a `Connection: close`, so a handler that never
+/// reads its body, or a refusal, failed the client's next request on that
+/// connection whenever the body came in a second packet. A body over
+/// [`SMALL_BODY`], or of no stated length, goes through as it comes.
+async fn whole_small_body(request: Request, next: Next) -> Response {
+    let small = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .is_some_and(|length| (1..=SMALL_BODY).contains(&length));
+    if !small {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let read = axum::body::to_bytes(body, SMALL_BODY as usize);
+    match tokio::time::timeout(SMALL_BODY_WAIT, read).await {
+        Ok(Ok(bytes)) => next.run(Request::from_parts(parts, bytes.into())).await,
+        Ok(Err(_)) | Err(_) => {
+            let mut refusal =
+                ApiError::bad_request("the request body did not arrive whole").into_response();
+            refusal
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            refusal
+        }
+    }
 }
 
 /// Everything but `/healthz` needs a token, unknown routes included, so
