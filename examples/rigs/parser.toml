@@ -34,7 +34,7 @@ delegates_to = ["tester"]
 
 [seats.tester]
 description = "Write tests for the tokenizer your parent is porting; do not change the tokenizer."
-harness = "gemini-cli"
+harness = "antigravity"
 budget = { max_usd = 1, max_turns = 6 }
 policy = { deny = ["web_fetch"] }
 

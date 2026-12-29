@@ -62,11 +62,11 @@ def changed_files(diff: str) -> list[str]:
 def run(args: argparse.Namespace) -> int:
     """Ask for the change, wait for it, print how it ended."""
     # A stand-in command needs a harness ID to answer to; any ID the server knows will do.
-    harness = args.harness or ("gemini-cli" if args.command else None)
+    harness = args.harness or ("antigravity" if args.command else None)
     name = args.name or f"first-run-{time.strftime('%H%M%S')}"
     policy = {"mode": "allow"} if args.yes else {"preset": "edit-worktree"}
 
-    with Client.local(args.repo, args=serve_args(harness or "gemini-cli", args.command)) as client:
+    with Client.local(args.repo, args=serve_args(harness or "antigravity", args.command)) as client:
         app = client.repo("app")
         # A stand-in command has no permission system of its own for the policy to compose with
         # (docs/harness-integration.md#composing-with-a-harnesss-own-permissions); a real harness keeps the default.

@@ -30,7 +30,7 @@ cat > "$1/agent" <<'AGENT'
 #!/bin/sh
 set -eu
 case "$BRANCHYARD_BRANCH" in
-    health-gemini-cli) echo 500 > status.txt ;;
+    health-antigravity) echo 500 > status.txt ;;
     health-qwen-code)  echo 200 > status.txt ;;
     *) exit 1 ;;
 esac
@@ -38,12 +38,12 @@ exec python3 "$FIXTURE" "$@"
 AGENT
 chmod +x "$1/agent"
 
-by fan "Make the health check pass" --name health --harness gemini-cli,qwen-code \
+by fan "Make the health check pass" --name health --harness antigravity,qwen-code \
     --command "$1/agent" --check "sh check.sh" --yes
 by compare --fan health --check
-by compare --fan health --diff health-gemini-cli health-qwen-code
+by compare --fan health --diff health-antigravity health-qwen-code
 
-if by merge health-gemini-cli; then
+if by merge health-antigravity; then
     echo "Unexpected merge of the failing candidate" >&2
     exit 1
 fi

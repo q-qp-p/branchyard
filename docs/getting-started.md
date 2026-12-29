@@ -33,14 +33,14 @@ cd branchyard
 sh examples/compare-local.sh
 ```
 
-The [demo script](../examples/compare-local.sh) starts two scripted agents in parallel with `by fan`. Each works in its own Git worktree. Both write the body `ok`. One writes status 500 and one writes 200. The check requires both 200 and `ok`. The profile names identify drivers. This example makes no calls to Gemini or Qwen.
+The [demo script](../examples/compare-local.sh) starts two scripted agents in parallel with `by fan`. Each works in its own Git worktree. Both write the body `ok`. One writes status 500 and one writes 200. The check requires both 200 and `ok`. The profile names identify drivers. This example makes no calls to Antigravity or Qwen Code.
 
 | What to inspect | What it proves |
 | --- | --- |
 | Both branches show `ready` | Both agents produced a candidate. |
 | `by compare --fan health --check` | Checking each candidate separately catches the 500 response. |
-| `by compare --fan health --diff health-gemini-cli health-qwen-code` | A one-line difference explains the failure. |
-| `by merge health-gemini-cli` | The expected refusal leaves the target commit unchanged. |
+| `by compare --fan health --diff health-antigravity health-qwen-code` | A one-line difference explains the failure. |
+| `by merge health-antigravity` | The expected refusal leaves the target commit unchanged. |
 | `by merge health-qwen-code` | The merged tree passes the configured check. |
 
 Look for `Verified on main: HTTP 200, body ok`. The script removes its temporary repository when it exits. Continue to [set up real agents](#2-see-what-you-have), or use the [longer walkthrough](#5-try-it-without-a-model) to inspect every checkpoint with the Rust test agent.
@@ -171,7 +171,7 @@ Every run finishes with a summary card showing the branch name, its status, the 
 
 ## 5. Try it without a model
 
-Branchyard includes a fake ACP agent (`fake-acp-agent`) used in its own test suite. It speaks the same protocol as Gemini CLI, follows simple instructions in the prompt (for example, `WRITE path=content` writes a file), and requires no model or API key.
+Branchyard includes a fake ACP agent (`fake-acp-agent`) used in its own test suite. It speaks the same protocol as Antigravity, follows simple instructions in the prompt (for example, `WRITE path=content` writes a file), and requires no model or API key.
 
 From a source checkout of Branchyard, build the fake agent binary:
 
@@ -186,7 +186,7 @@ Now create a temporary Git repository and run a task in it using the fake agent:
 cd "$(mktemp -d)" && git init -q -b main try-by && cd try-by
 echo "# try-by" > README.md
 git add README.md && git commit -q -m "first commit"
-by run "WRITE hello.txt=hello" --name hello --harness gemini-cli --command "$FAKE" --check "test -f hello.txt" --yes
+by run "WRITE hello.txt=hello" --name hello --harness antigravity --command "$FAKE" --check "test -f hello.txt" --yes
 ```
 
 ```text
@@ -203,7 +203,7 @@ next       by diff hello
            by merge hello
 ```
 
-Here, `--command "$FAKE"` launches the fake agent binary instead of the real `gemini` executable, while `--harness gemini-cli` selects the ACP driver profile. Everything else (the worktree creation, checkpoint commit, event log, and status card) works identically to a real harness run.
+Here, `--command "$FAKE"` launches the fake agent binary instead of the real `agy` executable, while `--harness antigravity` selects the ACP driver profile. Everything else (the worktree creation, checkpoint commit, event log, and status card) works identically to a real harness run.
 
 ## 6. Read it
 
@@ -217,10 +217,10 @@ by diff hello
 
 ```text
 BRANCH  HARNESS     STATUS  CANDIDATE     TURNS  COST  AGE
-hello   gemini-cli  ready   1 file +1 -0      1     -  …
+hello   antigravity  ready   1 file +1 -0      1     -  …
 branch      hello
 git branch  by/hello
-harness     gemini-cli (gemini-cli-acp)
+harness     antigravity (antigravity-acp)
 status      ready
 candidate   1 file +1 -0 at …
 checkpoints
@@ -246,7 +246,7 @@ cat hello.txt
 
 ```text
 merged hello into main (…); `by rm hello` frees the name
-hello   gemini-cli  merged into main  1 file +1 -0      1     -  …
+hello   antigravity  merged into main  1 file +1 -0      1     -  …
 hello
 ```
 
@@ -275,16 +275,16 @@ no branches; start one with: by run "<prompt>"
 `by fan` runs the same prompt across multiple harnesses in parallel, creating one branch per harness so you can compare their changes side by side. Here, the fake agent stands in for both harnesses:
 
 ```sh test
-by fan "WRITE fan.txt=hi" --name pair --harness gemini-cli,qwen-code --command "$FAKE" --yes
+by fan "WRITE fan.txt=hi" --name pair --harness antigravity,qwen-code --command "$FAKE" --yes
 by compare --fan pair
 ```
 
 ```text
 BRANCH           STATUS  CANDIDATE     TURNS  COST
-pair-gemini-cli  ready   1 file +1 -0      1     -
+pair-antigravity  ready   1 file +1 -0      1     -
 pair-qwen-code   ready   1 file +1 -0      1     -
 BRANCH           STATUS  TURNS  COST  TOKENS   TIME  CHECK  FILES    +/-  UNIQUE FILES
-pair-gemini-cli  ready       1     -       -  …  none       1  +1 -0  -
+pair-antigravity  ready       1     -       -  …  none       1  +1 -0  -
 pair-qwen-code   ready       1     -       -  …  none       1  +1 -0  -
 ```
 

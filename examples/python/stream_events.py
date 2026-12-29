@@ -77,10 +77,10 @@ def describe(entry: FeedEntry) -> str | None:
 
 def run(args: argparse.Namespace) -> int:
     """Ask for the change, print its activity until it settles."""
-    harness = args.harness or ("gemini-cli" if args.command else None)
+    harness = args.harness or ("antigravity" if args.command else None)
     name = args.name or f"stream-{time.strftime('%H%M%S')}"
     policy = {"mode": "allow"} if args.yes else {"preset": "edit-worktree"}
-    serve = serve_args(harness or "gemini-cli", args.command)
+    serve = serve_args(harness or "antigravity", args.command)
 
     final = ""
     with Client.local(args.repo, args=serve) as client:
